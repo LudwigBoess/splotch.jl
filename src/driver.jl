@@ -10,10 +10,32 @@ mutable struct RenderState
     ranges::RangeState
     timer::TimerOutput
     io::Union{Nothing,IO}
+    prefetch::Dict{Any,Task}
+    read_hidden::Float64
 end
 
 function RenderState(backend; io::Union{Nothing,IO}=stdout)
-    return RenderState(backend, RenderScratch(backend), nothing, nothing, nothing, RangeState(), TimerOutput(), io)
+    return RenderState(backend, RenderScratch(backend), nothing, nothing, nothing, RangeState(), TimerOutput(), io,
+                       Dict{Any,Task}(), 0.0)
+end
+
+"""
+Start reading the raw particles of the first frame after `i` whose data differ from frame `i`
+on another thread (one snapshot ahead).
+"""
+function prefetch_next!(state::RenderState, frames::Vector{Frame}, i::Int)
+    k = data_key(frames[i].cfg)
+    j = findnext(f -> data_key(f.cfg) != k, frames, i + 1)
+    isnothing(j) && return
+    kj = data_key(frames[j].cfg)
+    haskey(state.prefetch, kj) && return
+    c = frames[j].cfg
+    state.prefetch[kj] = Threads.@spawn begin
+        t0 = time()
+        r = load_raw(c)
+        (r, time() - t0)
+    end
+    return
 end
 
 """Snapshot numbers and interpolation fraction for `fidx` (C++ `fetchFiles`)."""
@@ -51,13 +73,24 @@ function load_raw(cfg::Config; part::Int=1, nparts::Int=1, comm=nothing)
     return interpolate_snapshots(cfg, s1, s2, frac; part, nparts, comm)
 end
 
-"""Load, normalise and colourise the particles of `cfg` unless they are cached in `state`."""
+"""
+Load, normalise and colourise the particles of `cfg` unless they are cached in `state`. Raw data
+read ahead by a prefetch task (`state.prefetch[key]`) are used when available.
+"""
 function ensure_data!(state::RenderState, cfg::Config)
     key = data_key(cfg)
     key == state.data_key && return state.data
     t = state.timer
     state.data = nothing; state.dev = nothing; state.data_key = nothing
-    slices, meta = @timeit t "read" load_raw(cfg)
+    slices, meta = if haskey(state.prefetch, key)
+        task = pop!(state.prefetch, key)
+        tw = @elapsed (r, tread = @timeit t "read (waiting for prefetch)" fetch(task))
+        state.read_hidden += max(tread - tw, 0.0)
+        logmsg(state, "  prefetched read: $(round(tread; digits=2)) s, waited $(round(tw; digits=2)) s")
+        r
+    else
+        @timeit t "read" load_raw(cfg)
+    end
     data, _ = @timeit t "normalize" prepare_particles(slices, cfg, meta, state.ranges; io=state.io)
     state.data = data
     state.data_key = key
@@ -202,8 +235,9 @@ function render(cfg::Config, raw::AbstractDict; functions::AbstractDict=Dict{Str
     stopfile = joinpath(pwd(), "stop")
     stop_mtime = isfile(stopfile) ? mtime(stopfile) : -Inf
     written = String[]
-    for f in frames
+    for (i, f) in enumerate(frames)
         t0 = time()
+        f.cfg.parallel.prefetch && f.cfg.input.format != "none" && prefetch_next!(state, frames, i)
         p = render_frame!(state, f)
         push!(written, p)
         isnothing(io) || println(io, "  frame $(f.number) -> $p ($(round(time() - t0; digits=2)) s)")
@@ -212,6 +246,7 @@ function render(cfg::Config, raw::AbstractDict; functions::AbstractDict=Dict{Str
             break
         end
     end
+    state.read_hidden > 0 && !isnothing(io) && println(io, "read time hidden by prefetch: $(round(state.read_hidden; digits=2)) s")
     cfg.diagnostics.timers && !isnothing(io) && show(io, state.timer; compact=true, allocations=false)
     isnothing(io) || println(io)
     return written

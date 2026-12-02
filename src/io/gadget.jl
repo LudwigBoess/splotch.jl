@@ -103,7 +103,16 @@ function block_info(f::SubFile, name::AbstractString, ptype::Int, present, dim::
 end
 
 const WARNED = Set{String}()
-warn_once(msg) = (msg in WARNED || (push!(WARNED, msg); length(WARNED) <= 200 && @warn msg); nothing)
+const WARN_LOCK = ReentrantLock()
+"""Warn once per message and process (at most 200 distinct warnings)."""
+function warn_once(msg)
+    lock(WARN_LOCK) do
+        msg in WARNED && return
+        push!(WARNED, msg)
+        length(WARNED) <= 200 && @warn msg
+    end
+    return nothing
+end
 
 """Read block `name` for slice `sl` of sub-file `f`, or `nothing` if the block is absent for the type."""
 function read_slice_block(f::SubFile, sl::ReadSlice, name::AbstractString; present=nothing, dim::Int=1)

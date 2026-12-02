@@ -19,4 +19,6 @@ write_s1(S1OFF; pos=(560.0, 530.0, 500.0), hsml=10.0)
     include("test_colormaps.jl")
     include("test_reader.jl")
     include("test_render.jl")
+    include("test_interpolate.jl")
+    get(ENV, "SPLOTCH_TEST_DATA", "0") == "1" && include("test_data.jl")
 end

@@ -16,6 +16,25 @@ gpu_backend(::Val) = nothing
 device_name(::KernelAbstractions.CPU) = "CPU ($(Threads.nthreads()) threads)"
 device_name(b) = string(typeof(b))
 
+"""Number of devices of a GPU backend visible to this process (extensions add methods)."""
+device_count(::Val) = 1
+
+"""Select device `i` (0-based) of a GPU backend (extensions add methods)."""
+select_device!(::Val, i::Integer) = nothing
+
+"""Memory of the current device in bytes (`typemax(Int)` when unknown, e.g. on the CPU)."""
+device_memory(b) = typemax(Int)
+
+const BACKEND_PACKAGES = Dict("cuda" => :CUDA, "rocm" => :AMDGPU, "oneapi" => :oneAPI, "metal" => :Metal)
+
+"""Load the package of a GPU backend into `Main` (it must be installed in the active environment)."""
+function load_backend_package(name::AbstractString)
+    name == "cpu" && return
+    pkg = BACKEND_PACKAGES[name]
+    isdefined(Main, pkg) || Core.eval(Main, :(using $pkg))
+    return
+end
+
 """Device copy of `ParticleData` (view-independent), kept resident across frames."""
 struct DeviceParticles{V<:AbstractVector{Float32}}
     n::Int
