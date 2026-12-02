@@ -235,7 +235,7 @@ function render_image!(s::RenderScratch, d::DeviceParticles, g::FrameGeom, rcfg:
         @timeit timer "sort" begin
             ov = view(s.order, 1:n)
             if rcfg.sort == "none"
-                copyto!(ov, Int32(1):Int32(n))
+                iota_kernel!(b, 256)(ov; ndrange=n)
             else
                 AcceleratedKernels.sortperm!(ov, view(s.key, 1:n))
             end

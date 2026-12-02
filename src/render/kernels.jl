@@ -249,6 +249,12 @@ end
     @inbounds pairoff[k+1] = ntile[order[k]]
 end
 
+"""`v[i] = i` (identity order)."""
+@kernel function iota_kernel!(v)
+    i = @index(Global)
+    @inbounds v[i] = Int32(i)
+end
+
 """Decode sorted pair keys into particle indices."""
 @kernel function decode_pairs_kernel!(list, @Const(keys), @Const(order))
     p = @index(Global)

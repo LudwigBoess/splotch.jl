@@ -270,7 +270,7 @@ function launch_workers(p::ParallelSpec; io=stdout)
         cookie = "spl" * string(rand(UInt32), base=16, pad=8)
         before = Set(workers())
         em = ElasticClusterManager.ElasticManager(addr=Sockets.IPv4(ip), port=p.port, cookie=cookie, topology=:all_to_all)
-        expr = "using Distributed, ElasticClusterManager; ElasticClusterManager.elastic_worker(\"$cookie\", \"$ip\", $(p.port))"
+        expr = "using splotch; splotch.ElasticClusterManager.elastic_worker(\"$cookie\", \"$ip\", $(p.port))"
         cmd = isempty(p.launcher) ?
               `mpiexec -n $(p.workers) --ppn $(p.workers_per_node) --cpu-bind depth -d $(p.threads) $exe $flags -e $expr` :
               Cmd(vcat(Base.shell_split(p.launcher), [exe], collect(flags.exec), ["-e", expr]))

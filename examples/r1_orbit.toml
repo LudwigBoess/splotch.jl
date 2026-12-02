@@ -1,0 +1,40 @@
+# Movie: camera orbit with time interpolation between snapshots 43 and 45 (cubic Hermite with
+# velocities). Create orbit.txt with examples/make_orbit.jl first. Colour and intensity ranges
+# are frozen at the first frame to avoid flicker. Run on many GPUs with [parallel].
+
+[input]
+snapshot = "/lus/flare/projects/CRsInCosmoSims/Gadget/Dianoga/d239105/agn_myvisc/snapdir_%03d/snap_%03d"
+interpolation = { mode = 2 }
+
+[[species]]
+name = "gas"
+ptype = 0
+size = { block = "HSML", fac = 0.5 }
+color = { block = "TEMP", log = true, range = "first_frame" }
+intensity = { block = "RHO", log = true, range = "first_frame" }
+colormap = "OldSplotch"
+brightness = 3.0
+
+[camera]
+lookat = [1532.72, -2891.99, -1286.36]
+sky = [0.0, 1.0, 0.0]
+fov = 15.0
+
+[render]
+backend = "oneapi"
+
+[output]
+dir = "frames"
+file = "r1_orbit_"
+xres = 1920
+yres = 1080
+
+[scenes]
+file = "orbit.txt"
+
+[parallel]
+manager = "elastic"         # workers started by mpiexec, one per GPU tile
+workers = 48
+workers_per_node = 12
+threads = 8
+mode = "frame"

@@ -130,6 +130,12 @@ depth `Σ att·e` in additive mode, the composited colour otherwise.
 """
 function render_float!(state::RenderState, cfg::Config)
     data = ensure_data!(state, cfg)
+    if length(data) == 0                         # no particles (e.g. format = "none"): empty image
+        s = state.scratch
+        ensure_image!(s, cfg.output.xres, yres(cfg.output), isnothing(s.bar) ? 0 : size(s.bar, 2))
+        fill!(s.img, 0.0f0)
+        return s.img
+    end
     if cfg.camera.projection in ("dome", "panorama")
         return render_cubemap!(state, cfg)
     end
@@ -222,6 +228,11 @@ function render(path::AbstractString; kwargs...)
 end
 
 function render(cfg::Config, raw::AbstractDict; functions::AbstractDict=Dict{String,Any}(), io::Union{Nothing,IO}=stdout)
+    b = cfg.render.backend
+    if b != "cpu" && isnothing(gpu_backend(Val(Symbol(b))))
+        load_backend_package(b)                 # the extension's methods are only visible in a newer world
+        return Base.invokelatest(render, cfg, raw; functions, io)
+    end
     register_functions!(functions)
     load_user_functions(cfg.input.user_functions)
     cfg.diagnostics.analyze_only && return analyze_simulation(cfg; io)

@@ -1,0 +1,38 @@
+# Cosmic-ray electrons in a cluster with spectral CR transport (g5503149 mfm_cr_diffusion,
+# snapshot 45): colour = CR electron to thermal pressure ratio (user function), weight = density.
+# A second gas species shows only shocked gas (filter), coloured by temperature in keV.
+
+[input]
+snapshot = "/lus/flare/projects/CRsInCosmoSims/Gadget/Dianoga/g5503149/1x/mfm_cr_diffusion/snapdir_%03d/snap_%03d"
+fidx = 45
+user_functions = "quantities.jl"
+
+[[species]]
+name = "gas"
+ptype = 0
+size = { block = "HSML", fac = 0.5 }
+color = { function = "cre_to_thermal_pressure", log = true, min = -6.0, max = -1.0 }
+intensity = { block = "RHO", log = true }
+colormap = "inferno"
+brightness = 3.0
+
+[[species]]
+name = "shocks"
+ptype = 0
+size = { block = "HSML", fac = 0.5 }
+color = { function = "temperature_keV", log = true }
+intensity = { block = "RHO", log = true }
+colormap = "Blue"
+brightness = 2.0
+filter = { function = "shocked", args = { mach_min = 1.5 } }
+
+[camera]
+position = [4921.41, -2613.73, 31068.49]
+lookat = [4921.41, -2613.73, 1068.49]
+sky = [0.0, 1.0, 0.0]
+fov = 15.0
+
+[output]
+file = "r2_cosmic_rays_"
+xres = 1600
+yres = 1600

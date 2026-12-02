@@ -50,8 +50,14 @@ function resolve_paths!(d::AbstractDict, basedir::AbstractString)
     return d
 end
 
+"""Nested dictionaries with `String` keys (as TOML produces), for dictionaries built in code."""
+stringkeys(d::AbstractDict) = Dict{String,Any}(String(k) => stringkeys(v) for (k, v) in d)
+stringkeys(v::AbstractVector) = [stringkeys(x) for x in v]
+stringkeys(x) = x
+
 """Build and validate a `Config` from a raw dictionary."""
 function config_from_dict(d::AbstractDict)
+    d = stringkeys(d)
     c = try
         from_dict(Config, d)
     catch e

@@ -36,6 +36,7 @@ export render, load_config, convert_par, Config
 include("config/schema.jl")
 include("config/legacy.jl")
 include("config/load.jl")
+include("config/reference.jl")
 include("types.jl")
 include("colormaps.jl")
 include("io/hooks.jl")
