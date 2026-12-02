@@ -1,0 +1,13 @@
+name = "splotch"
+uuid = "d84dcf8c-4847-4313-ae5b-52dc49090c91"
+authors = ["LudwigBoess <ludwig.boess@outlook.de> and contributors"]
+version = "1.0.0-DEV"
+
+[compat]
+julia = "1.13"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]
