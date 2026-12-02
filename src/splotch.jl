@@ -48,8 +48,8 @@ include("pipeline/scenes.jl")
 include("render/kernels.jl")
 include("render/driver.jl")
 include("render/cubemap.jl")
+include("driver.jl")
 include("parallel/comm.jl")
 include("parallel/workers.jl")
-include("driver.jl")
 
 end

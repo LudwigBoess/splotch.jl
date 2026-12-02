@@ -157,39 +157,57 @@ end
 """Owner process of a particle ID in data-parallel interpolation (fixed multiplicative hash)."""
 @inline owner(id::UInt64, n::Int) = Int(((id * 0x9e3779b97f4a7c15) >> 32) % UInt64(n)) + 1
 
-"""
-    interpolate_snapshots(cfg, s1, s2, frac; part=1, nparts=1, comm=nothing) -> (slices, meta)
-
-Read this process's share of snapshots `s1` and `s2` and interpolate to `frac`. With several
-processes, particles are first exchanged so that each process holds all particles whose IDs it
-owns from both snapshots (`comm` provides the all-to-all exchange).
-"""
-function interpolate_snapshots(cfg::Config, s1::Int, s2::Int, frac::Float64; part::Int=1, nparts::Int=1, comm=nothing)
-    mode = cfg.input.interpolation.mode
-    vel = mode > 1
+"""Read this process's share of snapshots `s1` and `s2` with IDs (and velocities), per species."""
+function read_interp_inputs(cfg::Config, s1::Int, s2::Int; part::Int=1, nparts::Int=1)
+    vel = cfg.input.interpolation.mode > 1
     a, m1 = read_snapshot_species(cfg, s1; part, nparts, ids=true, vel)
     b, m2 = read_snapshot_species(cfg, s2; part, nparts, ids=true, vel)
     nt = length(cfg.species)
     S1 = [concat_species_or_empty([s for (t, s) in a if t == k], cfg.species[k], vel) for k in 1:nt]
     S2 = [concat_species_or_empty([s for (t, s) in b if t == k], cfg.species[k], vel) for k in 1:nt]
-    if !isnothing(comm) && nparts > 1
-        S1 = exchange_by_id(comm, S1)
-        S2 = exchange_by_id(comm, S2)
+    return S1, S2, m1, m2
+end
+
+"""Split per-species data into `n` buckets by ID owner (`owner(id, n)`)."""
+function bucket_species(S::Vector{SpeciesRaw}, n::Int)
+    out = [Vector{SpeciesRaw}(undef, length(S)) for _ in 1:n]
+    for (k, s) in enumerate(S)
+        own = [owner(id, n) for id in s.id]
+        for r in 1:n
+            out[r][k] = select(s, findall(==(r), own))
+        end
     end
-    vfac = vel ? velocity_factors(m1, m2, cfg.input.units) : (0.0, 0.0)
+    return out
+end
+
+"""Interpolate per-species data of both snapshots to `frac`; returns `(slices, meta)`."""
+function interpolate_inputs(cfg::Config, S1, S2, m1::SnapshotMeta, m2::SnapshotMeta, frac::Float64)
+    mode = cfg.input.interpolation.mode
+    vfac = mode > 1 ? velocity_factors(m1, m2, cfg.input.units) : (0.0, 0.0)
     box = cfg.input.boxsize > 0 ? cfg.input.boxsize : m1.boxsize
     box = cfg.input.periodic ? box : 0.0
     out = Pair{Int,SpeciesRaw}[]
     stats = []
-    for k in 1:nt
+    for k in eachindex(S1)
         s, st = interpolate_species(S1[k], S2[k], frac, mode, vfac, box)
         push!(stats, st)
         length(s) > 0 && push!(out, k => s)
     end
     t = (1 - frac) * m1.time + frac * m2.time
     meta = SnapshotMeta(t, 1 / t - 1, m1.boxsize, m1.omega_m, m1.omega_l, m1.h0)
-    LAST_INTERPOLATION[] = (; s1, s2, frac, vfac, stats)
+    LAST_INTERPOLATION[] = (; frac, vfac, stats)
     return out, meta
+end
+
+"""
+    interpolate_snapshots(cfg, s1, s2, frac; part=1, nparts=1) -> (slices, meta)
+
+Read snapshots `s1` and `s2` (this process's share) and interpolate to `frac`. Data-parallel
+rendering exchanges particles by ID owner between reading and interpolating (`parallel/workers.jl`).
+"""
+function interpolate_snapshots(cfg::Config, s1::Int, s2::Int, frac::Float64; part::Int=1, nparts::Int=1, comm=nothing)
+    S1, S2, m1, m2 = read_interp_inputs(cfg, s1, s2; part, nparts)
+    return interpolate_inputs(cfg, S1, S2, m1, m2, frac)
 end
 
 const LAST_INTERPOLATION = Ref{Any}(nothing)

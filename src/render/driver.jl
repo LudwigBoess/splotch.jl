@@ -62,17 +62,17 @@ mutable struct RenderScratch
     backend::Any
     n::Int
     px::Any; py::Any; rad::Any; er::Any; eg::Any; eb::Any; ar::Any; ag::Any; ab::Any
-    key::Any; ntile::Any; order::Any; pairoff::Any
+    key::Any; ntile::Any; order::Any; pairoff::Any; ca::Any; ux::Any; uy::Any
     ntiles::Int
     tilecount::Any; tilestart::Any; cursor::Any
     npairs::Int
     list::Any; keys::Any
     img::Any; img8::Any; bar::Any
 end
-RenderScratch(backend) = RenderScratch(backend, 0, ntuple(_ -> nothing, 13)..., 0, nothing, nothing, nothing,
+RenderScratch(backend) = RenderScratch(backend, 0, ntuple(_ -> nothing, 16)..., 0, nothing, nothing, nothing,
                                        0, nothing, nothing, nothing, nothing, nothing)
 
-function ensure_particles!(s::RenderScratch, n::Int, indep::Bool)
+function ensure_particles!(s::RenderScratch, n::Int, indep::Bool, aniso::Bool=false)
     b = s.backend
     if s.n < n
         alloc() = KernelAbstractions.allocate(b, Float32, n)
@@ -81,8 +81,14 @@ function ensure_particles!(s::RenderScratch, n::Int, indep::Bool)
         s.ntile = KernelAbstractions.allocate(b, Int32, n)
         s.order = KernelAbstractions.allocate(b, Int32, n)
         s.pairoff = KernelAbstractions.allocate(b, Int64, n + 1)
+        s.ca = nothing
         s.ar = nothing
         s.n = n
+    end
+    if aniso && (isnothing(s.ca) || length(s.ca) < n)
+        s.ca = KernelAbstractions.allocate(b, Float32, n); s.ux = similar(s.ca); s.uy = similar(s.ca)
+    elseif !aniso && isnothing(s.ca)
+        s.ca = KernelAbstractions.ones(b, Float32, 1); s.ux = s.ca; s.uy = s.ca
     end
     if indep && (isnothing(s.ar) || length(s.ar) < n)
         s.ar = KernelAbstractions.allocate(b, Float32, n); s.ag = similar(s.ar); s.ab = similar(s.ar)
@@ -140,9 +146,9 @@ Run the projection kernel on all particles of `d`.
 """
 function project!(s::RenderScratch, d::DeviceParticles, g::FrameGeom, rcfg::RenderSpec)
     b = s.backend
-    ensure_particles!(s, d.n, d.indep)
+    ensure_particles!(s, d.n, d.indep, g.aniso)
     sortmode = Int32(SORT_MODES[rcfg.sort])
-    project_kernel!(b, 256)(s.px, s.py, s.rad, s.er, s.eg, s.eb, s.ar, s.ag, s.ab, s.key, s.ntile,
+    project_kernel!(b, 256)(s.px, s.py, s.rad, s.er, s.eg, s.eb, s.ar, s.ag, s.ab, s.key, s.ntile, s.ca, s.ux, s.uy,
                             d.x, d.y, d.z, d.r, d.er, d.eg, d.eb, d.ar, d.ag, d.ab, d.abias,
                             g, sortmode, d.indep, Float32(rcfg.gray_absorption); ndrange=d.n)
     return nothing
@@ -206,21 +212,21 @@ function render_image!(s::RenderScratch, d::DeviceParticles, g::FrameGeom, rcfg:
             m = hi - lo + 1
             @timeit timer "bin" begin
                 fill!(view(s.tilecount, 1:ntiles), Int32(0))
-                count_tiles_kernel!(b, 256)(s.tilecount, s.ntile, s.px, s.py, s.rad, g, Int32(lo); ndrange=m)
+                count_tiles_kernel!(b, 256)(s.tilecount, s.ntile, s.px, s.py, s.rad, s.ca, g, Int32(lo); ndrange=m)
                 fill!(view(s.tilestart, 1:1), Int32(0))
                 AcceleratedKernels.accumulate!(+, view(s.tilestart, 2:ntiles+1), view(s.tilecount, 1:ntiles);
                                                init=Int32(0))
                 np = Int(scalar(s.tilestart, ntiles + 1))
                 ensure_pairs!(s, np, false)
                 fill!(view(s.cursor, 1:ntiles), Int32(0))
-                scatter_tiles_kernel!(b, 256)(s.list, s.cursor, s.tilestart, s.ntile, s.px, s.py, s.rad, g,
+                scatter_tiles_kernel!(b, 256)(s.list, s.cursor, s.tilestart, s.ntile, s.px, s.py, s.rad, s.ca, g,
                                               Int32(lo); ndrange=m)
                 KernelAbstractions.synchronize(b)
             end
             @timeit timer "render" begin
                 render_tiles_kernel!(b, (T, T))(s.img, s.list, s.tilestart, s.px, s.py, s.rad, s.er, s.eg, s.eb,
-                                                s.ar, s.ag, s.ab, g.xres, g.yres, g.ntx, mode,
-                                                Float32(rcfg.gray_absorption), Val(B);
+                                                s.ar, s.ag, s.ab, s.ca, s.ux, s.uy, g.aniso, g.xres, g.yres, g.ntx, mode,
+                                                Float32(rcfg.gray_absorption), Float32(rcfg.absorption_taylor_limit), Val(B);
                                                 ndrange=(Int(g.ntx) * T, Int(g.nty) * T))
                 KernelAbstractions.synchronize(b)
             end
@@ -249,7 +255,7 @@ function render_image!(s::RenderScratch, d::DeviceParticles, g::FrameGeom, rcfg:
                 np = Int(scalar(s.pairoff, khi + 1)) - p0
                 ensure_pairs!(s, np, true)
                 fill!(view(s.tilecount, 1:ntiles), Int32(0))
-                emit_pairs_kernel!(b, 256)(s.keys, s.tilecount, s.pairoff, s.order, s.ntile, s.px, s.py, s.rad, g,
+                emit_pairs_kernel!(b, 256)(s.keys, s.tilecount, s.pairoff, s.order, s.ntile, s.px, s.py, s.rad, s.ca, g,
                                            Int32(klo), Int64(p0); ndrange=m)
                 KernelAbstractions.synchronize(b)
                 kv = view(s.keys, 1:np)
@@ -262,8 +268,8 @@ function render_image!(s::RenderScratch, d::DeviceParticles, g::FrameGeom, rcfg:
             end
             @timeit timer "render" begin
                 render_tiles_kernel!(b, (T, T))(s.img, s.list, s.tilestart, s.px, s.py, s.rad, s.er, s.eg, s.eb,
-                                                s.ar, s.ag, s.ab, g.xres, g.yres, g.ntx, mode,
-                                                Float32(rcfg.gray_absorption), Val(B);
+                                                s.ar, s.ag, s.ab, s.ca, s.ux, s.uy, g.aniso, g.xres, g.yres, g.ntx, mode,
+                                                Float32(rcfg.gray_absorption), Float32(rcfg.absorption_taylor_limit), Val(B);
                                                 ndrange=(Int(g.ntx) * T, Int(g.nty) * T))
                 KernelAbstractions.synchronize(b)
             end

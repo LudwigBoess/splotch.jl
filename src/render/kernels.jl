@@ -27,6 +27,8 @@ struct FrameGeom
     tile::Int32
     ntx::Int32
     nty::Int32
+    rcorr_power::Int32          # emission × (r/r_min-corrected)^power: 1 classic, 2 angular renderers
+    aniso::Bool                 # elliptical splats (radial semi-axis r/cos α) for cube-map faces
 end
 
 @inline function split32(v::Float64)
@@ -43,7 +45,8 @@ Camera frame of C++ Splotch: `ẑ = normalize(center − lookat)`, `x̂ = normal
 """
 function frame_geometry(campos, lookat, sky, center; xres::Integer, yres::Integer, fov::Real,
                         perspective::Bool=true, zmin::Real=0.0, zmax::Real=1e23, minrad::Real=1.0,
-                        periodic::Bool=true, boxsize::Real=0.0, tile::Integer=16)
+                        periodic::Bool=true, boxsize::Real=0.0, tile::Integer=16, rcorr_power::Integer=1,
+                        aniso::Bool=false)
     campos = SVector{3,Float64}(campos); lookat = SVector{3,Float64}(lookat)
     sky = SVector{3,Float64}(sky); center = SVector{3,Float64}(center)
     zax = normalize(center - lookat)
@@ -65,7 +68,7 @@ function frame_geometry(campos, lookat, sky, center; xres::Integer, yres::Intege
                      lh[1][1], lh[2][1], lh[3][1], lh[1][2], lh[2][2], lh[3][2],
                      cl[1], cl[2], cl[3], periodic && boxsize > 0, boxsize, res2, 0.5 * (yres - xres),
                      -xfac * tcpos[1], -xfac * tcpos[2], xfac, fovfct, max(0.0, zmin), zmax, minrad,
-                     Int32(tile), Int32(ntx), Int32(nty))
+                     Int32(tile), Int32(ntx), Int32(nty), Int32(rcorr_power), aniso)
 end
 
 @inline function wrap1(d::Float32, box::Float32, half::Float32)
@@ -80,7 +83,7 @@ orthographic mapping, minimum radius correction and view factor on emission/abso
 pixel position, splat radius, view-scaled colours, the sort key and the number of covered tiles
 (0 for particles that are cut or miss the image).
 """
-@kernel function project_kernel!(px, py, rad, oer, oeg, oeb, oar, oag, oab, key, ntile,
+@kernel function project_kernel!(px, py, rad, oer, oeg, oeb, oar, oag, oab, key, ntile, ca, ux, uy,
                                  @Const(x), @Const(y), @Const(z), @Const(r),
                                  @Const(er), @Const(eg), @Const(eb),
                                  @Const(ar), @Const(ag), @Const(ab), @Const(abias),
@@ -106,8 +109,22 @@ pixel position, splat radius, view-scaled colours, the sort key and the number o
         rp = 2.0f0 * rw * xfac2
         rnew = sqrt(rp * rp + g.minrad * g.minrad)
         f = rnew > 0.0f0 ? rp / rnew : 0.0f0
+        g.rcorr_power == Int32(2) && (f *= f)
         active &= isfinite(ppx) & isfinite(ppy) & isfinite(rnew) & (rnew > 0.0f0)
         R = RFAC * rnew
+        if g.aniso
+            # perspective projection of a sphere: radial semi-axis r/cos α (α: angle to the view axis)
+            dd = sqrt(xc * xc + yc * yc + zc * zc)
+            # directions resampled from a cube face lie within 55° of its axis; particles farther off
+            # only reach the face with their wings, so the stretch is capped at 2
+            c = dd > 0.0f0 ? -zc / dd : 1.0f0
+            c = max(c, 0.5f0)
+            rr = sqrt(xc * xc + yc * yc)
+            ca[i] = c
+            ux[i] = rr > 0.0f0 ? xc / rr : 1.0f0
+            uy[i] = rr > 0.0f0 ? yc / rr : 0.0f0
+            R /= c
+        end
         # pixel range covered (pixel centres at integers), clipped to the image
         xlo = max(0.0f0, ceil(clamp(ppx - R, -1.0f0, Float32(g.xres) + 1.0f0)))
         xhi = min(Float32(g.xres - 1), floor(clamp(ppx + R, -1.0f0, Float32(g.xres) + 1.0f0)))
@@ -157,13 +174,14 @@ end
 end
 
 """Count the particles of the index range `lo:hi` per tile (integer atomics)."""
-@kernel function count_tiles_kernel!(tilecount, @Const(ntile), @Const(px), @Const(py), @Const(rad),
+@kernel function count_tiles_kernel!(tilecount, @Const(ntile), @Const(px), @Const(py), @Const(rad), @Const(ca),
                                      g::FrameGeom, lo::Int32)
     j = @index(Global)
     @inbounds begin
         i = lo + Int32(j) - Int32(1)
         if ntile[i] > 0
             R = RFAC * rad[i]
+            g.aniso && (R /= ca[i])
             tx0, tx1, ty0, ty1 = tile_bounds(px[i], py[i], R, g)
             T = Float32(g.tile); R2 = R * R
             for ty in ty0:ty1, tx in tx0:tx1
@@ -177,12 +195,13 @@ end
 
 """Scatter the particle indices of `lo:hi` into their tiles' slots (order within a tile is arbitrary)."""
 @kernel function scatter_tiles_kernel!(list, cursor, @Const(tilestart), @Const(ntile), @Const(px),
-                                       @Const(py), @Const(rad), g::FrameGeom, lo::Int32)
+                                       @Const(py), @Const(rad), @Const(ca), g::FrameGeom, lo::Int32)
     j = @index(Global)
     @inbounds begin
         i = lo + Int32(j) - Int32(1)
         if ntile[i] > 0
             R = RFAC * rad[i]
+            g.aniso && (R /= ca[i])
             tx0, tx1, ty0, ty1 = tile_bounds(px[i], py[i], R, g)
             T = Float32(g.tile); R2 = R * R
             for ty in ty0:ty1, tx in tx0:tx1
@@ -201,13 +220,14 @@ Emit `(tile << 32) | rank` keys for the particles of ranks `klo:khi` in composit
 (`order[k]` is the particle of rank k) and count the pairs per tile.
 """
 @kernel function emit_pairs_kernel!(keys, tilecount, @Const(pairoff), @Const(order), @Const(ntile),
-                                    @Const(px), @Const(py), @Const(rad), g::FrameGeom, klo::Int32, p0::Int64)
+                                    @Const(px), @Const(py), @Const(rad), @Const(ca), g::FrameGeom, klo::Int32, p0::Int64)
     j = @index(Global)
     @inbounds begin
         k = klo + Int32(j) - Int32(1)
         i = order[k]
         if ntile[i] > 0
             R = RFAC * rad[i]
+            g.aniso && (R /= ca[i])
             tx0, tx1, ty0, ty1 = tile_bounds(px[i], py[i], R, g)
             T = Float32(g.tile); R2 = R * R
             p = pairoff[k] - p0
@@ -243,9 +263,9 @@ independent absorption. Compositing uses `pic ← pic·e^{−x} + att·s·(1 −
 """
 @kernel function render_tiles_kernel!(img, @Const(list), @Const(tilestart), @Const(px), @Const(py),
                                       @Const(rad), @Const(er), @Const(eg), @Const(eb),
-                                      @Const(ar), @Const(ag), @Const(ab),
+                                      @Const(ar), @Const(ag), @Const(ab), @Const(ca), @Const(ux), @Const(uy), aniso::Bool,
                                       xres::Int32, yres::Int32, ntx::Int32, mode::Int32, gray::Float32,
-                                      ::Val{B}) where {B}
+                                      taylor::Float32, ::Val{B}) where {B}
     lx, ly = @index(Local, NTuple)
     gtx, gty = @index(Group, NTuple)
     T = @uniform @groupsize()[1]
@@ -273,6 +293,9 @@ independent absorption. Compositing uses `pic ← pic·e^{−x} + att·s·(1 −
     l4 = @localmem Float32 (B,)
     l5 = @localmem Float32 (B,)
     l6 = @localmem Float32 (B,)
+    lca = @localmem Float32 (B,)
+    lux = @localmem Float32 (B,)
+    luy = @localmem Float32 (B,)
     base = s0
     while base < s1
         n = min(Int32(B), s1 - base)
@@ -287,6 +310,9 @@ independent absorption. Compositing uses `pic ← pic·e^{−x} + att·s·(1 −
                 lr2[k] = R * R
                 sg = H2SIGMA * rr
                 lis[k] = 1.0f0 / (sg * sg)
+                if aniso
+                    lca[k] = ca[p]; lux[k] = ux[p]; luy[k] = uy[p]
+                end
                 e1 = er[p]; e2 = eg[p]; e3 = eb[p]
                 if mode == Int32(0)
                     l1[k] = e1; l2[k] = e2; l3[k] = e3
@@ -294,7 +320,11 @@ independent absorption. Compositing uses `pic ← pic·e^{−x} + att·s·(1 −
                     l1[k] = e1; l2[k] = e2; l3[k] = e3
                     l4[k] = e1 * e1 / (e1 + gray); l5[k] = e2 * e2 / (e2 + gray); l6[k] = e3 * e3 / (e3 + gray)
                 else
-                    l1[k] = ar[p]; l2[k] = ag[p]; l3[k] = ab[p]
+                    a1 = ar[p]; a2 = ag[p]; a3 = ab[p]
+                    if min(a1, a2, a3) < taylor             # C++ pure-emission shortcut (opt-in)
+                        a1 = 0.0f0; a2 = 0.0f0; a3 = 0.0f0
+                    end
+                    l1[k] = a1; l2[k] = a2; l3[k] = a3
                     l4[k] = e1; l5[k] = e2; l6[k] = e3
                 end
             end
@@ -305,6 +335,10 @@ independent absorption. Compositing uses `pic ← pic·e^{−x} + att·s·(1 −
             @inbounds begin
                 ddx = xf - lpx[k]; ddy = yf - lpy[k]
                 d2 = ddx * ddx + ddy * ddy
+                if aniso
+                    dr = ddx * lux[k] + ddy * luy[k]
+                    d2 = d2 - dr * dr * (1.0f0 - lca[k] * lca[k])
+                end
                 if d2 < lr2[k]
                     att = exp(-d2 * lis[k])
                     if mode == Int32(0)

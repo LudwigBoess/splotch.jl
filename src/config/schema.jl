@@ -146,6 +146,9 @@ particles in `sort` order (`"none"`, `"z"`, `"value"`, `"value_reverse"`, `"size
 absorption `gray_absorption` or independent absorption per species. `minrad_pix` is the minimum
 splat radius in pixels. `tile_size`, `batch_size` and `max_pairs` tune the renderer;
 `cull_threshold` drops particles whose peak contribution is below it (0 = off).
+`absorption_taylor_limit > 0` reproduces C++ `INDEPENDENT_A`: particles whose smallest absorption
+channel is below it are rendered as pure emission (C++ uses √(40/2²⁰) ≈ 0.0062); 0 (default)
+keeps the continuous update.
 """
 @option struct RenderSpec
     backend::String = "cpu"
@@ -158,6 +161,7 @@ splat radius in pixels. `tile_size`, `batch_size` and `max_pairs` tune the rende
     batch_size::Int = 256
     max_pairs::Int = 1 << 27
     cull_threshold::Float64 = 0.0
+    absorption_taylor_limit::Float64 = 0.0
 end
 
 """
@@ -208,7 +212,10 @@ end
 (workers started externally, e.g. by `mpiexec`, connect back) or `"ssh"` (machine file
 `\$PBS_NODEFILE`). `mode`: `"frame"` (each worker renders whole frames), `"data"` (particles split
 over workers, images summed; additive mode only), `"hybrid"` (groups of `group_size` workers) or
-`"auto"`.
+`"auto"` (frame mode if a frame's particles fit into `device_memory_fraction` of one device).
+`threads` is the number of Julia threads per worker, `workers_per_node` the processes per host
+(`ssh`, `elastic`), `launcher` replaces the default `mpiexec -n <workers> --ppn <workers_per_node>
+--cpu-bind depth -d <threads>` command of the elastic manager (the Julia command is appended).
 """
 @option struct ParallelSpec
     manager::String = "none"
@@ -219,6 +226,9 @@ over workers, images summed; additive mode only), `"hybrid"` (groups of `group_s
     device_memory_fraction::Float64 = 0.5
     prefetch::Bool = true
     port::Int = 9311
+    workers_per_node::Int = 12
+    launcher::String = ""
+    connect_timeout::Float64 = 600.0
 end
 
 """Diagnostics: `analyze_only` prints a starting configuration; `bbox` and `rth` print statistics."""

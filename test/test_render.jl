@@ -107,6 +107,25 @@ end
         end
     end
 
+    @testset "dome: flux of a particle independent of its position" begin
+        # azimuthal-equidistant pixels cover solid angle ∝ sin θ / θ; Σ τ · sinθ/θ must not depend
+        # on where the particle appears (elliptical cube-face splats)
+        fl = Float64[]
+        for look in ((500, 500, 500), (673.2, 500, 500), (500, 586.6, 500))
+            cfg, raw = single_config(SNAPS.s1; pos=(500, 500, 600), lookat=look, xres=256, yres=256,
+                                     projection="dome", minrad=0.0)
+            img, _ = float_image(cfg)
+            τ = img[:, :, 1]
+            w = [begin
+                     p = 2 * (i - 0.5) / 256 - 1; q = 2 * (j - 0.5) / 256 - 1; ρ = hypot(p, q); θ = ρ * π / 2
+                     ρ > 0 ? sin(θ) / θ : 1.0
+                 end for i in 1:256, j in 1:256]
+            push!(fl, sum(τ .* w))
+        end
+        @test fl[2] ≈ fl[1] rtol = 0.02
+        @test fl[3] ≈ fl[1] rtol = 0.02
+    end
+
     @testset "full frame to file" begin
         cfg, raw = s2_config(SNAPS.s2)
         dir = mktempdir()

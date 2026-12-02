@@ -44,5 +44,5 @@ end
     @test maximum(stars.color) < 1e-2                      # star masses; type-3 masses are ~273
     t3 = splotch.concat_species([s for (t, s) in a if t == 4])
     @test length(t3) == 2_168_845
-    @test minimum(t3.color) > 100
+    @test minimum(t3.color) > 1                       # type-3 masses (minimum 6.2) are far above star masses
 end

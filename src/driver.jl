@@ -225,7 +225,7 @@ function render(cfg::Config, raw::AbstractDict; functions::AbstractDict=Dict{Str
     register_functions!(functions)
     load_user_functions(cfg.input.user_functions)
     cfg.diagnostics.analyze_only && return analyze_simulation(cfg; io)
-    if cfg.parallel.manager != "none" || Distributed.nworkers() > 1 && Distributed.workers() != [1]
+    if cfg.parallel.manager != "none" || Distributed.workers() != [1]
         return render_distributed(cfg, raw; io)
     end
     frames = plan_frames(cfg, raw)
