@@ -105,8 +105,11 @@ table with render times and needs no external data.
   with velocities, 3 orbital); particles are matched by ID within each species, appearing and
   disappearing particles fade in and out.
 - **No flicker:** `range = "first_frame"` freezes a field's normalisation range at the first frame.
-- Particle data stay on the device for all frames that share them; the next snapshot is read on
-  another thread while frames render (`parallel.prefetch`).
+- Particle data stay on the device for all frames that share them. With time interpolation the
+  matched snapshot pair is uploaded once; interpolation, normalisation and colourisation of each
+  frame run on the device. The next snapshot (pair) is read on another thread while frames render
+  (`parallel.prefetch`), and image files are written on another thread while the next frame
+  renders.
 - Each frame writes its resolved parameters (`<frame>.toml`). Touching a file `stop` in the working
   directory ends the run after the current frame.
 - `examples/frames_to_mp4.jl` assembles frames with FFMPEG.jl.

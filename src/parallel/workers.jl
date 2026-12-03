@@ -4,13 +4,11 @@
 mutable struct WorkerState
     rs::RenderState
     backend_name::String
-    pending::Any            # raw slices between the two load phases
-    meta::Any
+    pending::Any            # snapshot metadata and fraction between reading and the ID exchange
     key::Any                # (data key, rank, nparts) of the resident data
     outbox::Any             # buckets for the ID exchange
     himg::Any               # host float image of the last frame
     stop_mtime::Float64
-    pair::Any               # exchanged snapshot pair of data-parallel interpolation
 end
 
 const WORKER_STATE = Ref{Any}(nothing)
@@ -43,8 +41,7 @@ function _worker_init!(backend, local_index, user_functions, stop_mtime)
     end
     load_user_functions(user_functions)
     b = get_backend(backend)
-    WORKER_STATE[] = WorkerState(RenderState(b; io=nothing), backend, nothing, nothing, nothing, nothing, nothing,
-                                 stop_mtime, nothing)
+    WORKER_STATE[] = WorkerState(RenderState(b; io=nothing), backend, nothing, nothing, nothing, nothing, stop_mtime)
     return (gethostname(), device_name(b))
 end
 
@@ -59,9 +56,9 @@ function worker_render_frames(frames::Vector{Frame}, frozen::Dict)
     out = String[]
     for f in frames
         stop_requested(st) && break
-        t0 = time()
         push!(out, render_frame!(st.rs, f))
     end
+    wait_writes!(st.rs)
     return out
 end
 
@@ -73,38 +70,39 @@ end
 
 # ---------------------------------------------------------------- data mode (particles split over a group)
 
-"""Phase 1 of a data-parallel load: read this rank's share and transform; returns local ranges or `:cached`."""
+"""Phase 1 of a data-parallel load: read this rank's share onto the device; returns local ranges, `:exchange` or `:cached`."""
 function worker_load_phase1(rank::Int, cfg::Config, nparts::Int, pids::Vector{Int})
     st = WORKER_STATE[]
+    rs = st.rs
     key = (data_key(cfg), rank, nparts)
     st.key == key && return :cached
-    st.rs.data = nothing; st.rs.dev = nothing; st.rs.data_key = nothing; st.key = nothing
-    t = st.rs.timer
-    if cfg.input.format == "gadget" && cfg.input.interpolation.mode > 0
+    rs.dev = nothing; rs.data_key = nothing; st.key = nothing
+    t = rs.timer
+    if interpolated(cfg)
         s1, s2, frac = snapshot_numbers(cfg.input)
-        pk = (source_key(cfg), rank, nparts)
-        if !isnothing(st.pair) && st.pair[1] == pk
-            _, S1, S2, m1, m2 = st.pair                    # pair already exchanged: interpolate only
-            slices, meta = @timeit t "interpolate" interpolate_inputs(cfg, S1, S2, m1, m2, frac)
-            st.pending = slices; st.meta = meta
-            return @timeit t "normalize" transform_species!(slices, cfg)
+        pk = (input_key(cfg), rank, nparts)
+        if !isnothing(rs.pair) && rs.pair.key == pk         # pair already exchanged: interpolate only
+            @timeit t "interpolate" interpolate_raw!(rs, cfg, frac)
+            return @timeit t "normalize" raw_ranges(rs, cfg)
         end
+        rs.pair = nothing
         S1, S2, m1, m2 = @timeit t "read" read_interp_inputs(cfg, s1, s2; part=rank, nparts)
         n = length(pids)
         b1 = bucket_species(S1, n); b2 = bucket_species(S2, n)
         st.outbox = [(b1[r], b2[r]) for r in 1:n]
-        st.pending = (S1=nothing, S2=nothing, m1=m1, m2=m2, frac=frac, pk=pk)
+        st.pending = (m1=m1, m2=m2, frac=frac, pk=pk)
         return :exchange
     end
     slices, meta = @timeit t "read" load_raw(cfg; part=rank, nparts)
-    st.pending = slices; st.meta = meta
-    return @timeit t "normalize" transform_species!(slices, cfg)
+    @timeit t "upload" upload_raw!(rs, cfg, slices, meta)
+    return @timeit t "normalize" raw_ranges(rs, cfg)
 end
 
-"""Phase 1b (interpolation only): exchange particles by ID owner, interpolate, transform."""
+"""Phase 1b (interpolation only): exchange particles by ID owner, upload the pair, interpolate."""
 function worker_exchange_phase(rank::Int, cfg::Config, pids::Vector{Int})
     st = WORKER_STATE[]
-    t = st.rs.timer
+    rs = st.rs
+    t = rs.timer
     got = @timeit t "exchange" [p == myid() ? st.outbox[rank] : remotecall_fetch(take_bucket, p, rank)
                                 for p in pids]
     nt = length(cfg.species)
@@ -114,27 +112,25 @@ function worker_exchange_phase(rank::Int, cfg::Config, pids::Vector{Int})
     nbytes = sum(sizeof(s.pos) + sizeof(s.r) + sizeof(s.color) + sizeof(s.intensity) + sizeof(something(s.id, UInt64[])) +
                  sizeof(something(s.vel, Float32[])) for g in got for s in vcat(g[1], g[2]); init=0)
     p = st.pending
-    st.pair = (p.pk, S1, S2, p.m1, p.m2)
-    slices, meta = @timeit t "interpolate" interpolate_inputs(cfg, S1, S2, p.m1, p.m2, p.frac)
-    st.outbox = nothing
-    st.pending = slices; st.meta = meta
-    return (@timeit t "normalize" transform_species!(slices, cfg)), nbytes
+    st.pending = nothing                 # the outbox is cleared in phase 2, when all workers have fetched
+    inp = @timeit t "match" match_pair(S1, S2, p.m1, p.m2)
+    @timeit t "upload" build_pair!(rs, cfg, inp, p.pk)
+    @timeit t "interpolate" interpolate_raw!(rs, cfg, p.frac)
+    return (@timeit t "normalize" raw_ranges(rs, cfg)), nbytes
 end
 
-"""Phase 2: clamp with the global ranges, colourise, upload."""
+"""Phase 2: clamp with the global ranges and colourise on the device."""
 function worker_load_phase2(rank::Int, cfg::Config, nparts::Int, data::Vector{SpeciesRanges})
     st = WORKER_STATE[]
-    t = st.rs.timer
-    final = final_ranges(data, cfg, st.rs.ranges)
-    clamp_species!(st.pending, final, cfg)
-    d = @timeit t "normalize" colorize(st.pending, cfg, st.meta)
-    st.pending = nothing
-    st.rs.data = d
-    @timeit t "upload" st.rs.dev = DeviceParticles(st.rs.backend, d)
-    KernelAbstractions.synchronize(st.rs.backend)
-    st.rs.data_key = data_key(cfg)
+    rs = st.rs
+    t = rs.timer
+    st.outbox = nothing
+    final = final_ranges(data, cfg, rs.ranges)
+    @timeit t "normalize" colorize_raw!(rs, cfg, final)
+    KernelAbstractions.synchronize(rs.backend)
+    rs.data_key = data_key(cfg)
     st.key = (data_key(cfg), rank, nparts)
-    return length(d)
+    return rs.npart
 end
 
 """Render this rank's particles into the float image and keep a host copy."""
@@ -163,7 +159,7 @@ function worker_write_summed(f::Frame, nparticles::Int)
     p = write_image(f.name, img8, cfg.output.format; flip_y=cfg.output.flip_y)
     cfg.output.raw && write_raw(f.name * ".f32", st.himg)
     if cfg.output.write_config
-        m = st.meta
+        m = st.rs.meta
         write_resolved_config(f.name * ".toml", cfg; extra=Dict{String,Any}("frame" => f.number, "time" => m.time,
                                                                              "redshift" => m.redshift,
                                                                              "particles" => nparticles))

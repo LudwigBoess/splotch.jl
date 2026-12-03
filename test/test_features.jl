@@ -95,4 +95,20 @@
         @test st.ranges.frozen == fr
         @test haskey(fr, (1, :color))
     end
+
+    @testset "image files written in the background" begin
+        dir = mktempdir()
+        cfg, raw = s2_config(SNAPS.s2)
+        frames = [Dict("camera" => Dict("position" => [500.0, 500.0, 1600.0 + 50k])) for k in 0:2]
+        r = splotch.deep_merge(raw, Dict("output" => Dict("dir" => dir, "write_config" => true, "raw" => true),
+                                         "scenes" => Dict("frame" => frames)))
+        files = splotch.render(splotch.config_from_dict(r), r; io=nothing)
+        @test length(files) == 3 && all(isfile, files)
+        @test all(f -> isfile(splitext(f)[1] * ".toml") && isfile(splitext(f)[1] * ".f32"), files)
+        # a failed write reaches the caller (the output directory is a file)
+        bad = joinpath(dir, "not_a_dir")
+        touch(bad)
+        rb = splotch.deep_merge(r, Dict("output" => Dict("dir" => joinpath(bad, "sub"))))
+        @test_throws Exception splotch.render(splotch.config_from_dict(rb), rb; io=nothing)
+    end
 end

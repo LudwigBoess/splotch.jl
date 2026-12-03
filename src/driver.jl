@@ -1,41 +1,75 @@
 # Main loop: frames → data (cached per snapshot/time and species setup) → device → image → file.
 
-"""Rendering state of one process: backend, device data, scratch buffers, range freezing, timers."""
+"""
+Rendering state of one process: backend, particle data on the device (raw buffers, resident
+snapshot pair, render input), scratch buffers, range freezing, timers.
+"""
 mutable struct RenderState
     backend::Any
     scratch::RenderScratch
     data_key::Any
-    data::Union{Nothing,ParticleData}
+    meta::Union{Nothing,SnapshotMeta}
+    npart::Int
     dev::Union{Nothing,DeviceParticles}
+    buf::Union{Nothing,PrepBuffers}
+    pair::Union{Nothing,DevicePair}
+    layout::Any                     # (species index per particle, row segments per species)
+    cmaps::Any
     ranges::RangeState
     timer::TimerOutput
     io::Union{Nothing,IO}
     prefetch::Dict{Any,Task}
     read_hidden::Float64
+    writes::Vector{Task}            # image files being written on other threads
 end
 
 function RenderState(backend; io::Union{Nothing,IO}=stdout)
-    return RenderState(backend, RenderScratch(backend), nothing, nothing, nothing, RangeState(), TimerOutput(), io,
-                       Dict{Any,Task}(), 0.0)
+    return RenderState(backend, RenderScratch(backend), nothing, nothing, 0, nothing, nothing, nothing, nothing, nothing,
+                       RangeState(), TimerOutput(), io, Dict{Any,Task}(), 0.0, Task[])
 end
 
+"""Wait until at most `k` image writes are pending (rethrows errors of finished writes)."""
+function wait_writes!(state::RenderState, k::Int=0)
+    while length(state.writes) > k
+        fetch(popfirst!(state.writes))
+    end
+    return nothing
+end
+
+"""Key of the host inputs a frame needs: its snapshot pair, or its (non-interpolated) data."""
+input_key(c::Config) = interpolated(c) ? (:pair, source_key(c)) : (:raw, data_key(c))
+
+"""Host inputs of a frame: the matched snapshot pair, or the raw slices and metadata."""
+load_inputs(c::Config) = interpolated(c) ? pair_inputs(c) : load_raw(c)
+
 """
-Start reading the raw particles of the first frame after `i` whose data differ from frame `i`
-on another thread (one snapshot ahead).
+Start reading the host inputs of the first frame after `i` whose data differ from frame `i` on
+another thread (one snapshot or snapshot pair ahead).
 """
 function prefetch_next!(state::RenderState, frames::Vector{Frame}, i::Int)
     k = source_key(frames[i].cfg)
     j = findnext(f -> source_key(f.cfg) != k, frames, i + 1)
     isnothing(j) && return
-    kj = data_key(frames[j].cfg)
-    haskey(state.prefetch, kj) && return
     c = frames[j].cfg
+    kj = input_key(c)
+    haskey(state.prefetch, kj) && return
     state.prefetch[kj] = Threads.@spawn begin
         t0 = time()
-        r = load_raw(c)
+        r = load_inputs(c)
         (r, time() - t0)
     end
     return
+end
+
+"""Host inputs for key `k`: from a prefetch task if one exists, else read now."""
+function take_inputs!(state::RenderState, c::Config, k)
+    t = state.timer
+    haskey(state.prefetch, k) || return @timeit t "read" load_inputs(c)
+    task = pop!(state.prefetch, k)
+    tw = @elapsed ((r, tread) = @timeit t "read (waiting for prefetch)" fetch(task))
+    state.read_hidden += max(tread - tw, 0.0)
+    logmsg(state, "  prefetched read: $(round(tread; digits=2)) s, waited $(round(tw; digits=2)) s")
+    return r
 end
 
 """Snapshot numbers and interpolation fraction for `fidx` (C++ `fetchFiles`)."""
@@ -74,29 +108,49 @@ function load_raw(cfg::Config; part::Int=1, nparts::Int=1, comm=nothing)
 end
 
 """
-Load, normalise and colourise the particles of `cfg` unless they are cached in `state`. Raw data
-read ahead by a prefetch task (`state.prefetch[key]`) are used when available.
+    load_device_raw!(state, cfg)
+
+Put the raw particles of `cfg` into the device buffers: interpolate the resident snapshot pair
+(uploading the pair first if it changed), or upload the raw slices. Host inputs read ahead by a
+prefetch task are used when available.
+"""
+function load_device_raw!(state::RenderState, cfg::Config)
+    t = state.timer
+    if interpolated(cfg)
+        k = input_key(cfg)
+        if isnothing(state.pair) || state.pair.key != k
+            state.pair = nothing
+            inp = take_inputs!(state, cfg, k)
+            @timeit t "upload" build_pair!(state, cfg, inp, k)
+        end
+        _, _, frac = snapshot_numbers(cfg.input)
+        @timeit t "interpolate" interpolate_raw!(state, cfg, frac)
+    else
+        slices, meta = take_inputs!(state, cfg, input_key(cfg))
+        @timeit t "upload" upload_raw!(state, cfg, slices, meta)
+    end
+    return state.npart
+end
+
+"""
+Load, normalise and colourise the particles of `cfg` on the device unless they are cached in
+`state`; returns the number of particles.
 """
 function ensure_data!(state::RenderState, cfg::Config)
     key = data_key(cfg)
-    key == state.data_key && return state.data
+    key == state.data_key && return state.npart
     t = state.timer
-    state.data = nothing; state.dev = nothing; state.data_key = nothing
-    slices, meta = if haskey(state.prefetch, key)
-        task = pop!(state.prefetch, key)
-        tw = @elapsed ((r, tread) = @timeit t "read (waiting for prefetch)" fetch(task))
-        state.read_hidden += max(tread - tw, 0.0)
-        logmsg(state, "  prefetched read: $(round(tread; digits=2)) s, waited $(round(tw; digits=2)) s")
-        r
-    else
-        @timeit t "read" load_raw(cfg)
+    state.dev = nothing; state.data_key = nothing
+    load_device_raw!(state, cfg)
+    @timeit t "normalize" begin
+        data = raw_ranges(state, cfg)
+        final = final_ranges(data, cfg, state.ranges)
+        isnothing(state.io) || report_ranges(state.io, data, final, cfg)
+        colorize_raw!(state, cfg, final)
+        KernelAbstractions.synchronize(state.backend)
     end
-    data, _ = @timeit t "normalize" prepare_particles(slices, cfg, meta, state.ranges; io=state.io)
-    state.data = data
     state.data_key = key
-    @timeit t "upload" state.dev = DeviceParticles(state.backend, data)
-    KernelAbstractions.synchronize(state.backend)
-    return data
+    return state.npart
 end
 
 """Colour-bar rows (`xres × nbars × 3`): one bar per species with a scalar colour (C++ order)."""
@@ -129,8 +183,8 @@ Render the particles of `cfg` (loaded through the cache) into the linear float i
 depth `Σ att·e` in additive mode, the composited colour otherwise.
 """
 function render_float!(state::RenderState, cfg::Config)
-    data = ensure_data!(state, cfg)
-    if length(data) == 0                         # no particles (e.g. format = "none"): empty image
+    n = ensure_data!(state, cfg)
+    if n == 0                                    # no particles (e.g. format = "none"): empty image
         s = state.scratch
         ensure_image!(s, cfg.output.xres, yres(cfg.output), isnothing(s.bar) ? 0 : size(s.bar, 2))
         fill!(s.img, 0.0f0)
@@ -139,8 +193,8 @@ function render_float!(state::RenderState, cfg::Config)
     if cfg.camera.projection in ("dome", "panorama")
         return render_cubemap!(state, cfg)
     end
-    g = frame_geometry(cfg; boxsize=data.meta.boxsize)
-    cfg.diagnostics.bbox && report_bbox(state, data)
+    g = frame_geometry(cfg; boxsize=state.meta.boxsize)
+    cfg.diagnostics.bbox && report_bbox(state)
     img = render_image!(state.scratch, state.dev, g, cfg.render; timer=state.timer)
     cfg.diagnostics.rth != 0 && report_rth(state, cfg.diagnostics.rth)
     return img
@@ -171,33 +225,48 @@ function postprocess(state::RenderState, cfg::Config, img)
     return Array(s.img8)
 end
 
-"""Render and write one frame; returns the image file name."""
+"""Write the image, raw float image and resolved configuration of a frame."""
+function write_frame_files(f::Frame, img8, rawimg, meta::SnapshotMeta, npart::Int)
+    cfg = f.cfg
+    isempty(cfg.output.dir) || mkpath(cfg.output.dir)
+    p = write_image(f.name, img8, cfg.output.format; flip_y=cfg.output.flip_y)
+    isnothing(rawimg) || write_raw(f.name * ".f32", rawimg)
+    if cfg.output.write_config
+        write_resolved_config(f.name * ".toml", cfg;
+                              extra=Dict{String,Any}("frame" => f.number, "time" => meta.time, "redshift" => meta.redshift,
+                                                     "particles" => npart))
+    end
+    return p
+end
+
+"""
+Render one frame and write its files; returns the image file name. With several Julia threads the
+files are written on another thread while the next frame renders (at most two writes pending;
+TGA, which goes through ImageMagick, is written directly).
+"""
 function render_frame!(state::RenderState, f::Frame)
     cfg = f.cfg
     t = state.timer
     img = render_float!(state, cfg)
     img8 = @timeit t "postprocess" postprocess(state, cfg, img)
-    path = @timeit t "write" begin
-        isempty(cfg.output.dir) || mkpath(cfg.output.dir)
-        p = write_image(f.name, img8, cfg.output.format; flip_y=cfg.output.flip_y)
-        cfg.output.raw && write_raw(f.name * ".f32", Array(img))
-        if cfg.output.write_config
-            m = state.data.meta
-            write_resolved_config(f.name * ".toml", cfg;
-                                  extra=Dict{String,Any}("frame" => f.number, "time" => m.time, "redshift" => m.redshift,
-                                                         "particles" => length(state.data)))
-        end
-        p
+    rawimg = cfg.output.raw ? Array(img) : nothing
+    meta, npart = state.meta, state.npart
+    if Threads.nthreads() > 1 && cfg.output.format != "tga"
+        @timeit t "write (waiting)" wait_writes!(state, 1)
+        push!(state.writes, Threads.@spawn write_frame_files(f, img8, rawimg, meta, npart))
+        return f.name * "." * cfg.output.format
     end
-    return path
+    return @timeit t "write" write_frame_files(f, img8, rawimg, meta, npart)
 end
 
 """Print the bounding box of the loaded particles (C++ `bbox`)."""
-function report_bbox(state::RenderState, d::ParticleData)
-    isempty(d.x) && return
-    logmsg(state, "minx, maxx: $(minimum(d.x)) $(maximum(d.x))")
-    logmsg(state, "miny, maxy: $(minimum(d.y)) $(maximum(d.y))")
-    logmsg(state, "minz, maxz: $(minimum(d.z)) $(maximum(d.z))")
+function report_bbox(state::RenderState)
+    n = state.npart
+    n == 0 && return
+    for (name, v) in (("x", state.dev.x), ("y", state.dev.y), ("z", state.dev.z))
+        h = Array(view(v, 1:n))
+        logmsg(state, "min$name, max$name: $(minimum(h)) $(maximum(h))")
+    end
 end
 
 """Print the distribution of projected splat radii of active particles (C++ `rth`)."""
@@ -257,6 +326,7 @@ function render(cfg::Config, raw::AbstractDict; functions::AbstractDict=Dict{Str
             break
         end
     end
+    @timeit state.timer "write (waiting)" wait_writes!(state)
     state.read_hidden > 0 && !isnothing(io) && println(io, "read time hidden by prefetch: $(round(state.read_hidden; digits=2)) s")
     cfg.diagnostics.timers && !isnothing(io) && show(io, state.timer; compact=true, allocations=false)
     isnothing(io) || println(io)
