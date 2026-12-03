@@ -1,0 +1,44 @@
+# Independent absorption: dense gas absorbs (white absorption palette, scaled by log density),
+# stars only emit. Compositing mode renders the particles back to front (sort = "z").
+
+[input]
+snapshot = "/lus/flare/projects/CRsInCosmoSims/Gadget/Dianoga/d239105/agn_myvisc/snapdir_%03d/snap_%03d"
+fidx = 45
+
+[[species]]
+name = "gas"
+ptype = 0
+size = { block = "HSML", fac = 0.5 }
+color = { block = "TEMP", log = true }
+intensity = { block = "RHO", log = true }
+colormap = "OldSplotch"
+brightness = 3.0
+absorption = { block = "RHO", log = true }
+absorption_colormap = "WhiteWhite"
+absorption_factor = 3.0
+
+[[species]]
+name = "stars"
+ptype = 4
+size = { block = "HSMS", fac = 0.5 }
+color = { block = "AGE", log = true }
+colormap = "Stars"
+brightness = 1.0
+absorption = {}              # no absorption field ...
+absorption_colormap = "WhiteWhite"
+absorption_factor = 0.0      # ... and factor 0: stars emit only
+
+[camera]
+position = [1532.72, -2891.99, 18713.64]
+lookat = [1532.72, -2891.99, -1286.36]
+sky = [0.0, 1.0, 0.0]
+fov = 15.0
+
+[render]
+a_eq_e = false
+sort = "z"
+
+[output]
+file = "r1_absorption_"
+xres = 1600
+yres = 1600

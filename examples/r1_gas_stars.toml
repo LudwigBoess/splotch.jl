@@ -1,0 +1,38 @@
+# Gas and stars of a galaxy cluster (OpenGadget3, d239105 agn_myvisc, snapshot 45):
+# gas coloured by temperature, weighted by density; stars coloured by age.
+#   julia --project=<env> bin/splotch.jl examples/r1_gas_stars.toml
+
+[input]
+snapshot = "/lus/flare/projects/CRsInCosmoSims/Gadget/Dianoga/d239105/agn_myvisc/snapdir_%03d/snap_%03d"
+fidx = 45
+
+[[species]]
+name = "gas"
+ptype = 0
+size = { block = "HSML", fac = 0.5 }
+color = { block = "TEMP", log = true, range = "first_frame" }
+intensity = { block = "RHO", log = true, range = "first_frame" }
+colormap = "OldSplotch"
+brightness = 3.0
+
+[[species]]
+name = "stars"
+ptype = 4
+size = { block = "HSMS", fac = 0.5 }
+color = { block = "AGE", log = true }
+colormap = "Stars"
+brightness = 1.0
+
+[camera]
+position = [1532.72, -2891.99, 18713.64]
+lookat = [1532.72, -2891.99, -1286.36]
+sky = [0.0, 1.0, 0.0]
+fov = 15.0
+
+[render]
+backend = "cpu"          # "oneapi" on Aurora, "cuda", "rocm", "metal"
+
+[output]
+file = "r1_gas_stars_"
+xres = 1920
+yres = 1080

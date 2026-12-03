@@ -1,0 +1,16 @@
+#!/bin/bash -l
+# Render a movie on 4 Aurora nodes (48 PVC tiles). The master process starts the workers itself
+# with mpiexec ([parallel] manager = "elastic" in the TOML file).
+#PBS -N splotch_movie
+#PBS -A <project>
+#PBS -q <queue>
+#PBS -l select=4
+#PBS -l place=scatter
+#PBS -l walltime=01:00:00
+#PBS -l filesystems=home:flare
+#PBS -j oe
+
+module use /soft/modulefiles
+module load libraries/julia/1.13      # system Level Zero / oneAPI configuration for oneAPI.jl
+cd $PBS_O_WORKDIR
+julia --startup-file=no --project=<env with splotch and oneAPI> /path/to/splotch/bin/splotch.jl r1_orbit.toml
