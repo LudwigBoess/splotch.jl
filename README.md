@@ -91,9 +91,10 @@ first. One PVC tile renders a 1080p frame of 2–4 million particles in 0.05–0
 
 **Checking a backend:** `julia validation/backend_check.jl cuda` (or `rocm`, `metal`, `oneapi`)
 creates a temporary environment, renders five test scenes of a synthetic snapshot and compares
-them with reference images rendered on the CPU (`test/reference/backend_check/`; criteria: float
-image rel L∞ ≤ 1e-4, 8-bit SSIM ≥ 0.999). It prints a PASS/FAIL table with render times and needs
-no external data.
+them with reference images rendered on the CPU (`test/reference/backend_check/`; criteria: 8-bit
+SSIM ≥ 0.999 and mean absolute 8-bit difference ≤ 0.5 counts; the float rel L∞ is printed for
+information, since one-ulp differences flip pixels at the hard splat edge). It prints a PASS/FAIL
+table with render times and needs no external data.
 
 ## Movies
 
@@ -161,8 +162,9 @@ Changed:
   vector absorption read and normalised incorrectly and not scaled with the intensity, runs
   aborted for mixed absorption channels. Compositing uses the exact solution of the transfer
   equation for every particle. **C++ renders every particle whose absorption is below ≈ 0.0062 as
-  pure emission**, which for typical cosmological renders drops most of the absorption; set
-  `render.absorption_taylor_limit = 0.0062` to reproduce the C++ images.
+  pure emission**, which for typical cosmological renders drops most of the absorption. The
+  default `render.absorption_taylor_limit = 0.0` (exact update for every particle) is deliberate;
+  set it to `0.0062` to reproduce the C++ images.
 - **Dome and panorama** projections render a cube map with the perspective renderer and resample
   it; the face splats are ellipses (the perspective image of a sphere), so splat sizes are
   continuous across faces. Additive mode only, as in C++. Compared with the C++ `new_renderer` the

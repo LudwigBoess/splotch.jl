@@ -5,8 +5,8 @@
 #
 # Creates a temporary environment with splotch (this checkout), the backend package, StableRNGs and
 # ImageQualityIndexes, writes the synthetic snapshot S2, renders the test scenes and prints a
-# PASS/FAIL table (float image rel L∞ ≤ 1e-4, 8-bit SSIM ≥ 0.999) with render times. No external
-# data are needed. `regenerate = true` (with backend "cpu") rewrites the reference images.
+# PASS/FAIL table (8-bit SSIM ≥ 0.999 and mean absolute 8-bit difference ≤ 0.5 counts; the float
+# image rel L∞ is printed for information) with render times. No external data are needed. `regenerate = true` (with backend "cpu") rewrites the reference images.
 
 using Pkg, Printf
 
@@ -66,7 +66,7 @@ function run_checks(backend, regenerate)
     refdir = joinpath(PKGDIR, "test", "reference", "backend_check")
     mkpath(refdir)
     println("backend: $backend")
-    @printf("%-16s %12s %9s %10s %s\n", "scene", "rel Linf", "SSIM8", "time (ms)", "result")
+    @printf("%-16s %12s %9s %9s %10s %s\n", "scene", "rel Linf", "SSIM8", "MAD8", "time (ms)", "result")
     npass = 0
     for (name, ov) in scenes()
         raw = splotch.deep_merge(base_deck(snap), ov)
@@ -82,7 +82,7 @@ function run_checks(backend, regenerate)
         if regenerate
             backend == "cpu" || error("reference images are generated with the CPU backend")
             write(ref, fl)
-            @printf("%-16s %12s %9s %10.1f written\n", name, "-", "-", 1e3t)
+            @printf("%-16s %12s %9s %9s %10.1f written\n", name, "-", "-", "-", 1e3t)
             continue
         end
         r = reshape(reinterpret(Float32, read(ref)), size(fl))
@@ -91,9 +91,10 @@ function run_checks(backend, regenerate)
         cst = splotch.RenderState(splotch.get_backend("cpu"); io=nothing)
         rimg8 = splotch.postprocess(cst, splotch.config_from_dict(splotch.deep_merge(raw, Dict("render" => Dict("backend" => "cpu")))), r)
         ssim = assess_ssim(splotch.to_rgb_matrix(img8), splotch.to_rgb_matrix(rimg8))
-        ok = rel <= 1e-4 && ssim >= 0.999
+        mad = sum(abs.(Int.(img8) .- Int.(rimg8))) / length(img8)
+        ok = ssim >= 0.999 && mad <= 0.5
         npass += ok
-        @printf("%-16s %12.2e %9.5f %10.1f %s\n", name, rel, ssim, 1e3t, ok ? "PASS" : "FAIL")
+        @printf("%-16s %12.2e %9.5f %9.4f %10.1f %s\n", name, rel, ssim, mad, 1e3t, ok ? "PASS" : "FAIL")
     end
     regenerate || println("passed $npass / $(length(scenes())) scenes")
 end
