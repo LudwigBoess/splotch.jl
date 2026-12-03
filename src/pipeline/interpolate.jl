@@ -226,6 +226,11 @@ Read snapshots `s1` and `s2` (this process's share) and interpolate to `frac`. D
 rendering exchanges particles by ID owner between reading and interpolating (`parallel/workers.jl`).
 """
 function interpolate_snapshots(cfg::Config, s1::Int, s2::Int, frac::Float64; part::Int=1, nparts::Int=1, comm=nothing)
+    if frac == 0
+        # exactly at snapshot s1: particles only in s2 would be invisible, so s2 is not needed
+        # (the last frame of a sequence may name a snapshot that does not exist)
+        return read_snapshot_species(cfg, s1; part, nparts)
+    end
     S1, S2, m1, m2 = read_interp_inputs(cfg, s1, s2; part, nparts)
     return interpolate_inputs(cfg, S1, S2, m1, m2, frac)
 end

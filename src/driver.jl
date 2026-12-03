@@ -84,7 +84,7 @@ function ensure_data!(state::RenderState, cfg::Config)
     state.data = nothing; state.dev = nothing; state.data_key = nothing
     slices, meta = if haskey(state.prefetch, key)
         task = pop!(state.prefetch, key)
-        tw = @elapsed (r, tread = @timeit t "read (waiting for prefetch)" fetch(task))
+        tw = @elapsed ((r, tread) = @timeit t "read (waiting for prefetch)" fetch(task))
         state.read_hidden += max(tread - tw, 0.0)
         logmsg(state, "  prefetched read: $(round(tread; digits=2)) s, waited $(round(tw; digits=2)) s")
         r

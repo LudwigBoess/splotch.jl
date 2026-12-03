@@ -30,9 +30,10 @@ register_functions!(fs::AbstractDict) = (for (k, v) in fs; USER_FUNCTIONS[String
 function user_function(name::AbstractString)
     haskey(USER_FUNCTIONS, name) && return USER_FUNCTIONS[name]
     s = Symbol(name)
-    isdefined(User, s) || throw(ArgumentError("user function '$name' is not defined; " *
-                                              "check input.user_functions or pass it with `functions`"))
-    return getfield(User, s)
+    # user files are included after the package was loaded: look the binding up in the latest world
+    Base.invokelatest(isdefined, User, s) ||
+        throw(ArgumentError("user function '$name' is not defined; check input.user_functions or pass it with `functions`"))
+    return Base.invokelatest(getglobal, User, s)
 end
 
 """

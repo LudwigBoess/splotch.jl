@@ -44,7 +44,11 @@ periodic_diff(a, b) = (d = mod(a - b + SYN_BOX / 2, SYN_BOX) - SYN_BOX / 2; d)
         @test o2 == [2]
     end
 
-    for mode in (1, 2, 3), frac in (0.0, 0.4, 1.0)
+    # exactly at snapshot 000 only that snapshot is read
+    s0, _ = splotch.interpolate_snapshots(s4_config(2), 0, 1, 0.0)
+    @test sum(length(last(p)) for p in s0) == tr.ngas - 100 + tr.nstar
+
+    for mode in (1, 2, 3), frac in (0.2, 0.4, 1.0)
         cfg = s4_config(mode)
         slices, meta = splotch.interpolate_snapshots(cfg, 0, 1, frac)
         st = splotch.LAST_INTERPOLATION[].stats
@@ -61,7 +65,7 @@ periodic_diff(a, b) = (d = mod(a - b + SYN_BOX / 2, SYN_BOX) - SYN_BOX / 2; d)
         truth = mode == 1 ? x0 .* (1 - frac) .+ x1 .* frac : xof(frac)[:, matched]
         # relative to the magnitude of the stored (wrapped) coordinate; orbital interpolation
         # (mode 3) is exact only at f = 0 for general cubic trajectories
-        if mode < 3 || frac == 0
+        if mode < 3
             err = maximum(abs.(periodic_diff.(Float64.(gas.pos[:, 1:n]), truth)) ./ max.(mod.(truth, SYN_BOX), 1.0))
             @test err <= 1e-5
         end
@@ -117,6 +121,22 @@ periodic_diff(a, b) = (d = mod(a - b + SYN_BOX / 2, SYN_BOX) - SYN_BOX / 2; d)
             @test (splotch.orbital(x1, x2, w1, w2, h) - x1) / h ≈ w1 rtol = 1e-4
         end
         @test isnothing(splotch.orbital(1.0, 1.0, 0.1, 0.2, 0.5))
+    end
+
+    @testset "interpolated sequence with prefetch, ending exactly on the last snapshot" begin
+        cfg = s4_config(2)
+        dir = mktempdir()
+        raw = splotch.deep_merge(splotch.config_to_dict(cfg),
+                                 Dict("output" => Dict("dir" => dir, "raw" => true, "write_config" => false),
+                                      "parallel" => Dict("prefetch" => true),
+                                      "scenes" => Dict("frame" => [Dict("input" => Dict("fidx" => f)) for f in (0.0, 0.5, 1.0)])))
+        files = splotch.render(splotch.config_from_dict(raw), raw; io=nothing)
+        @test length(files) == 3
+        # fidx = 1.0 equals the plain render of snapshot 001
+        r1 = splotch.deep_merge(splotch.config_to_dict(cfg), Dict("input" => Dict("fidx" => 1.0, "interpolation" => Dict("mode" => 0))))
+        a = Array(splotch.render_float!(splotch.RenderState(splotch.get_backend("cpu"); io=nothing), splotch.config_from_dict(r1)))
+        b = permutedims(reshape(reinterpret(Float32, read(joinpath(dir, "t00002.f32"))), 3, 64, 64), (2, 3, 1))
+        @test maximum(abs.(a .- b)) <= 1e-5 * maximum(a)
     end
 
     @testset "interpolated frame renders" begin
