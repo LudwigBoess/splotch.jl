@@ -24,8 +24,8 @@ Start reading the raw particles of the first frame after `i` whose data differ f
 on another thread (one snapshot ahead).
 """
 function prefetch_next!(state::RenderState, frames::Vector{Frame}, i::Int)
-    k = data_key(frames[i].cfg)
-    j = findnext(f -> data_key(f.cfg) != k, frames, i + 1)
+    k = source_key(frames[i].cfg)
+    j = findnext(f -> source_key(f.cfg) != k, frames, i + 1)
     isnothing(j) && return
     kj = data_key(frames[j].cfg)
     haskey(state.prefetch, kj) && return

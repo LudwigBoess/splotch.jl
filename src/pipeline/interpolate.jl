@@ -157,14 +157,34 @@ end
 """Owner process of a particle ID in data-parallel interpolation (fixed multiplicative hash)."""
 @inline owner(id::UInt64, n::Int) = Int(((id * 0x9e3779b97f4a7c15) >> 32) % UInt64(n)) + 1
 
+# Snapshots read for interpolation, kept per process: a movie between two snapshots reads them once
+# (at most SNAP_CACHE_SIZE snapshots are kept; the oldest is dropped).
+const SNAP_CACHE = Pair{Any,Any}[]
+const SNAP_CACHE_SIZE = 3
+const SNAP_CACHE_LOCK = ReentrantLock()
+
+"""One snapshot (this process's share) per species with IDs (and velocities), cached."""
+function cached_interp_snapshot(cfg::Config, snap::Int, part::Int, nparts::Int, vel::Bool)
+    key = (cfg.input.snapshot, snap, part, nparts, vel, [to_dict(s) for s in cfg.species], to_dict(cfg.input.units))
+    hit = lock(SNAP_CACHE_LOCK) do
+        i = findfirst(p -> first(p) == key, SNAP_CACHE)
+        isnothing(i) ? nothing : last(SNAP_CACHE[i])
+    end
+    isnothing(hit) || return hit
+    a, m = read_snapshot_species(cfg, snap; part, nparts, ids=true, vel)       # read outside the lock
+    S = [concat_species_or_empty([s for (t, s) in a if t == k], cfg.species[k], vel) for k in eachindex(cfg.species)]
+    lock(SNAP_CACHE_LOCK) do
+        any(p -> first(p) == key, SNAP_CACHE) || push!(SNAP_CACHE, key => (S, m))
+        length(SNAP_CACHE) > SNAP_CACHE_SIZE && popfirst!(SNAP_CACHE)
+    end
+    return (S, m)
+end
+
 """Read this process's share of snapshots `s1` and `s2` with IDs (and velocities), per species."""
 function read_interp_inputs(cfg::Config, s1::Int, s2::Int; part::Int=1, nparts::Int=1)
     vel = cfg.input.interpolation.mode > 1
-    a, m1 = read_snapshot_species(cfg, s1; part, nparts, ids=true, vel)
-    b, m2 = read_snapshot_species(cfg, s2; part, nparts, ids=true, vel)
-    nt = length(cfg.species)
-    S1 = [concat_species_or_empty([s for (t, s) in a if t == k], cfg.species[k], vel) for k in 1:nt]
-    S2 = [concat_species_or_empty([s for (t, s) in b if t == k], cfg.species[k], vel) for k in 1:nt]
+    S1, m1 = cached_interp_snapshot(cfg, s1, part, nparts, vel)
+    S2, m2 = cached_interp_snapshot(cfg, s2, part, nparts, vel)
     return S1, S2, m1, m2
 end
 

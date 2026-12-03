@@ -10,6 +10,7 @@ mutable struct WorkerState
     outbox::Any             # buckets for the ID exchange
     himg::Any               # host float image of the last frame
     stop_mtime::Float64
+    pair::Any               # exchanged snapshot pair of data-parallel interpolation
 end
 
 const WORKER_STATE = Ref{Any}(nothing)
@@ -43,7 +44,7 @@ function _worker_init!(backend, local_index, user_functions, stop_mtime)
     load_user_functions(user_functions)
     b = get_backend(backend)
     WORKER_STATE[] = WorkerState(RenderState(b; io=nothing), backend, nothing, nothing, nothing, nothing, nothing,
-                                 stop_mtime)
+                                 stop_mtime, nothing)
     return (gethostname(), device_name(b))
 end
 
@@ -81,11 +82,18 @@ function worker_load_phase1(rank::Int, cfg::Config, nparts::Int, pids::Vector{In
     t = st.rs.timer
     if cfg.input.format == "gadget" && cfg.input.interpolation.mode > 0
         s1, s2, frac = snapshot_numbers(cfg.input)
+        pk = (source_key(cfg), rank, nparts)
+        if !isnothing(st.pair) && st.pair[1] == pk
+            _, S1, S2, m1, m2 = st.pair                    # pair already exchanged: interpolate only
+            slices, meta = @timeit t "interpolate" interpolate_inputs(cfg, S1, S2, m1, m2, frac)
+            st.pending = slices; st.meta = meta
+            return @timeit t "normalize" transform_species!(slices, cfg)
+        end
         S1, S2, m1, m2 = @timeit t "read" read_interp_inputs(cfg, s1, s2; part=rank, nparts)
         n = length(pids)
         b1 = bucket_species(S1, n); b2 = bucket_species(S2, n)
         st.outbox = [(b1[r], b2[r]) for r in 1:n]
-        st.pending = (S1=nothing, S2=nothing, m1=m1, m2=m2, frac=frac)
+        st.pending = (S1=nothing, S2=nothing, m1=m1, m2=m2, frac=frac, pk=pk)
         return :exchange
     end
     slices, meta = @timeit t "read" load_raw(cfg; part=rank, nparts)
@@ -106,6 +114,7 @@ function worker_exchange_phase(rank::Int, cfg::Config, pids::Vector{Int})
     nbytes = sum(sizeof(s.pos) + sizeof(s.r) + sizeof(s.color) + sizeof(s.intensity) + sizeof(something(s.id, UInt64[])) +
                  sizeof(something(s.vel, Float32[])) for g in got for s in vcat(g[1], g[2]); init=0)
     p = st.pending
+    st.pair = (p.pk, S1, S2, p.m1, p.m2)
     slices, meta = @timeit t "interpolate" interpolate_inputs(cfg, S1, S2, p.m1, p.m2, p.frac)
     st.outbox = nothing
     st.pending = slices; st.meta = meta
@@ -193,11 +202,22 @@ end
 
 # ---------------------------------------------------------------- orchestration
 
-"""Chunks of consecutive frames sharing data, each split into at most `nunits` pieces."""
+"""
+Key of the snapshot data a frame reads: the data key, with the snapshot pair instead of `fidx` for
+interpolated frames (frames between the same two snapshots share their reads).
+"""
+function source_key(c::Config)
+    c.input.interpolation.mode == 0 && return data_key(c)
+    s1, s2, _ = snapshot_numbers(c.input)
+    inp = to_dict(c.input); delete!(inp, "fidx")
+    return (inp, s1, s2, [to_dict(s) for s in c.species], uses_absorption(c), c.render.absorption_fallback)
+end
+
+"""Chunks of consecutive frames sharing snapshot data, each split into at most `nunits` pieces."""
 function frame_chunks(frames::Vector{Frame}, nunits::Int)
     runs = Vector{Vector{Frame}}()
     for f in frames
-        if !isempty(runs) && data_key(runs[end][1].cfg) == data_key(f.cfg)
+        if !isempty(runs) && source_key(runs[end][1].cfg) == source_key(f.cfg)
             push!(runs[end], f)
         else
             push!(runs, [f])
@@ -270,7 +290,7 @@ function launch_workers(p::ParallelSpec; io=stdout)
         cookie = "spl" * string(rand(UInt32), base=16, pad=8)
         before = Set(workers())
         em = ElasticClusterManager.ElasticManager(addr=Sockets.IPv4(ip), port=p.port, cookie=cookie, topology=:all_to_all)
-        expr = "using splotch; splotch.ElasticClusterManager.elastic_worker(\"$cookie\", \"$ip\", $(p.port))"
+        expr = "using splotch; splotch.elastic_worker_hsn(\"$cookie\", \"$ip\", $(p.port))"
         cmd = isempty(p.launcher) ?
               `mpiexec -n $(p.workers) --ppn $(p.workers_per_node) --cpu-bind depth -d $(p.threads) $exe $flags -e $expr` :
               Cmd(vcat(Base.shell_split(p.launcher), [exe], collect(flags.exec), ["-e", expr]))
@@ -289,6 +309,17 @@ function launch_workers(p::ParallelSpec; io=stdout)
 end
 
 const LAUNCHED = Ref{Any}(nothing)
+
+"""
+Start an elastic worker whose Distributed listening socket is bound to this node's high-speed
+interface (by default Distributed binds to the first IPv4 address, on Aurora the slow management
+network), so worker-to-worker transfers use the fast network.
+"""
+function elastic_worker_hsn(cookie::AbstractString, ip::AbstractString, port::Integer)
+    Distributed.init_multi()
+    Distributed.LPROC.bind_addr = hsn_address()
+    ElasticClusterManager.elastic_worker(cookie, ip, port)
+end
 
 """
     render_distributed(cfg, raw; io=stdout) -> Vector{String}
