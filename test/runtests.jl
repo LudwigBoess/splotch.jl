@@ -4,6 +4,7 @@ using GadgetIO
 using TOML
 using ColorSchemes
 using StableRNGs
+using ImageQualityIndexes
 
 include("generate_snapshots.jl")
 

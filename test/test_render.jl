@@ -86,6 +86,21 @@ end
         @test splotch.composite(0.3, 0.5, 0.0, 2.0) ≈ 0.3 + 0.5 * 2.0     # a → 0: pure emission
     end
 
+    @testset "absorption factor → 0 equals pure emission" begin
+        cfg, raw = s2_config(SNAPS.s2)
+        # pure emission: the additive accumulation Σ att·e without the tone map
+        τ, _ = float_image(cfg)
+        pure8 = splotch.quantize8.(τ)
+        rc = splotch.deep_merge(raw, Dict("render" => Dict("a_eq_e" => false),
+            "species" => [Dict("absorption" => Dict("block" => "RHO", "log" => true), "absorption_colormap" => "WhiteWhite",
+                               "absorption_factor" => 1e-9),
+                          Dict("absorption" => Dict(), "absorption_colormap" => "WhiteWhite", "absorption_factor" => 1e-9)]))
+        c, _ = float_image(splotch.config_from_dict(rc))
+        comp8 = splotch.quantize8.(c)
+        @test assess_ssim(splotch.to_rgb_matrix(comp8), splotch.to_rgb_matrix(pure8)) >= 0.999
+        @test maximum(abs.(c .- τ)) <= 1e-4 * maximum(τ)
+    end
+
     @testset "pair batching does not change the image" begin
         for aeq in (true, false), sort in ("z", "size")
             cfg, raw = s2_config(SNAPS.s2)
