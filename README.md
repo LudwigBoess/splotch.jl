@@ -120,6 +120,21 @@ table with render times and needs no external data.
 - Each frame writes its resolved parameters (`<frame>.toml`). Touching a file `stop` in the working
   directory ends the run after the current frame.
 - `examples/frames_to_mp4.jl` assembles frames with FFMPEG.jl.
+- **Combining two renders** (e.g. gas and shocks rendered separately) frame by frame:
+  `merge_frames` writes per-channel weighted sums `clamp(wa·A + wb·B)`, reads each pair of input
+  frames once (TGA from C++ Splotch, PNG, PPM) and uses all Julia threads. This replaces a shell
+  loop of `composite -blend 100x15 gas shocks` and `composite -dissolve 20 shocks gas` calls with
+  identical output:
+
+  ```julia
+  merge_frames("gas/dome_%04d.tga", "shocks/dome_%04d.tga", 0:962,
+               "blended/dome_%04d.png" => (1.0, 0.15), "dissolved/dome_%04d.png" => (0.8, 0.2);
+               alpha=true)
+  ```
+
+  or from the shell: `julia -t 16 bin/splotch.jl --merge gas/dome_%04d.tga shocks/dome_%04d.tga
+  0:962 blended/dome_%04d.png=1,0.15 dissolved/dome_%04d.png=0.8,0.2 --alpha`. Both frames must
+  have the same size.
 
 ## Many GPUs and nodes
 

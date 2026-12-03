@@ -31,7 +31,7 @@ import Cosmology
 import Roots
 import ElasticClusterManager
 
-export render, load_config, convert_par, Config
+export render, load_config, convert_par, merge_frames, Config
 
 include("config/schema.jl")
 include("config/legacy.jl")
@@ -43,6 +43,7 @@ include("io/hooks.jl")
 include("io/gadget.jl")
 include("io/custom.jl")
 include("io/images.jl")
+include("io/merge.jl")
 include("pipeline/normalize.jl")
 include("pipeline/interpolate.jl")
 include("pipeline/scenes.jl")
