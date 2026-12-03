@@ -50,12 +50,28 @@ end
 end
 
 """
+    ColorbarLabelSpec
+
+Legend of a species in the frame overlay's colour bar (`output.overlay.colorbar`). `label` is
+LaTeX, typeset in math mode unless it contains `\$` (e.g. `'T\\;[\\mathrm{K}]'`). `ticks` is
+`"auto"` or an array of tick values in data units (before `log`/`asinh`). `scale = "log10"`
+labels a colour field whose values are already log10 of the quantity (e.g. returned by a user
+function) like a `log = true` field; `"auto"` follows the field's `log`/`asinh`.
+"""
+@option struct ColorbarLabelSpec
+    label::String = ""
+    ticks::Union{String,Vector{Float64}} = "auto"
+    scale::String = "auto"
+end
+
+"""
     SpeciesSpec
 
 One rendered species (`[[species]]`). `colormap` is a ColorSchemes.jl name (e.g. `"inferno"`) or a
 path to a Splotch `.pal` file (relative to the TOML file). Vector colours need no colour map.
 Species without `absorption` absorb with `a = e + render.absorption_fallback` in compositing
-mode; `absorption_factor = 0` makes a species emit only.
+mode; `absorption_factor = 0` makes a species emit only. `colorbar` holds the legend and ticks of
+the species in the frame overlay.
 """
 @option struct SpeciesSpec
     name::String = ""
@@ -70,6 +86,7 @@ mode; `absorption_factor = 0` makes a species emit only.
     absorption_colormap::String = ""
     absorption_factor::Float64 = 1.0
     filter::Union{Nothing,HookSpec} = nothing
+    colorbar::ColorbarLabelSpec = ColorbarLabelSpec()
 end
 
 """Unit system of the simulation (cgs per internal unit), used for user functions and velocities."""
@@ -169,11 +186,77 @@ keeps the continuous update.
 end
 
 """
+    ColorbarOverlaySpec
+
+Colour bar of one species (`species`: its name; empty: the first species with a colour map) over
+the species' final colour range. `orientation` is `"horizontal"` or `"vertical"`; `position` is
+an edge (`"top"`, `"bottom"` for horizontal bars, `"left"`, `"right"` for vertical bars; the bar
+is centred along it) or a corner (`"top_left"`, `"top_right"`, `"bottom_left"`,
+`"bottom_right"`). Tick labels face the nearest frame edge, the legend is on the other side
+(rotated for vertical bars). `length` is the bar length as a fraction of the frame width
+(horizontal) or height (vertical), `thickness` the bar thickness and `margin` the gap between the
+frame edges and the outermost element (for horizontal bars: the tick-label band), both in font
+sizes. Ticks: whole decades for `log` fields (`1, 2, 5 × 10ⁿ` below two decades, every k-th
+decade above `max_labels` decades), nice linear values otherwise; `minor_ticks` adds `m × 10ⁿ`
+(log) or subdivisions (linear). On dome masters the bar is shortened (edges) or moved inwards
+(corners) to stay inside the circle. Legend and explicit ticks: `species.colorbar`.
+"""
+@option struct ColorbarOverlaySpec
+    species::String = ""
+    orientation::String = "horizontal"
+    position::String = "top"
+    length::Float64 = 0.8
+    thickness::Float64 = 0.7
+    margin::Float64 = 0.5
+    max_labels::Int = 8
+    minor_ticks::Bool = true
+end
+
+"""
+    TimeOverlaySpec
+
+Time stamp of the frame. `quantity`: `"age"` (cosmic age at the frame's redshift for the
+snapshot's cosmology, cosmological runs only), `"time"` (simulation time × `l_unit/v_unit`; with
+`unit = ""` the time in internal units), `"redshift"` or `"scale_factor"`. `unit` (`"s"`, `"yr"`,
+`"kyr"`, `"Myr"`, `"Gyr"`; age default `"Gyr"`) is converted to and printed upright after the
+value; `format` is a printf format for the value; `offset` is added to the value (in `unit`).
+`prefix` is LaTeX in front of the value (default `t = `, `z = ` or `a = `). `position`:
+`"bottom_left"`, `"bottom_right"`, `"top_left"`, `"top_right"`, `"bottom"` or `"top"`.
+"""
+@option struct TimeOverlaySpec
+    quantity::String = "age"
+    unit::String = ""
+    format::String = "%.2f"
+    prefix::Union{Nothing,String} = nothing
+    offset::Float64 = 0.0
+    position::String = "bottom_left"
+end
+
+"""
+    OverlaySpec
+
+Annotations drawn into the written frames after post-processing (not into the raw image): a
+colour bar (`[output.overlay.colorbar]`) and a time stamp (`[output.overlay.time]`), each present
+when its table is given. Text is LaTeX in New Computer Modern. `font_size` is a fraction of the
+frame height (or pixels if ≥ 1); `color` (a CSS colour name or `"#rrggbb"`) is used for text,
+bar frame and ticks. Box (cube-face) frames get no overlay; on dome masters everything is kept
+inside the circle.
+"""
+@option struct OverlaySpec
+    font_size::Float64 = 0.04
+    color::String = "white"
+    colorbar::Union{Nothing,ColorbarOverlaySpec} = nothing
+    time::Union{Nothing,TimeOverlaySpec} = nothing
+end
+
+"""
     OutputSpec
 
 Frames are written to `dir/<prefix>file<frame number>.<format>` with `frame_digits` digits
 (`prefix` is `right_`/`left_` for stereo, `box1_`…`box6_` for box renders). `yres = 0` means
-`yres = xres`. Post-processing: colour bar, then `contrast · c^gamma + brightness`. `flip_y`
+`yres = xres`. Post-processing: colour bar, then `contrast · c^gamma + brightness`. `colorbar`
+adds C++ Splotch's 10-pixel colour-map rows at the bottom (top with `flip_y`); `overlay` draws a
+labelled colour bar and a time stamp (see `output.overlay`). `flip_y`
 flips the image vertically relative to C++ Splotch. `raw = true` also writes the linear Float32
 image (`.f32`, 3 × xres × yres, little endian). `write_config` writes the resolved parameters of
 each frame next to it.
@@ -186,6 +269,7 @@ each frame next to it.
     yres::Int = 0
     frame_digits::Int = 5
     colorbar::Bool = false
+    overlay::Union{Nothing,OverlaySpec} = nothing
     gamma::Float64 = 1.0
     brightness::Float64 = 0.0
     contrast::Float64 = 1.0
@@ -326,7 +410,84 @@ function validate(c::Config)
         if !isnothing(s.absorption) && !s.absorption.vector && isempty(s.absorption_colormap)
             push!(errs, "species[$t] ($(s.name)) has a scalar absorption field but no absorption_colormap")
         end
+        tk = s.colorbar.ticks
+        tk isa String && tk != "auto" && push!(errs, "species[$t] ($(s.name)).colorbar.ticks must be \"auto\" or an array of values")
+        s.colorbar.scale in ("auto", "log10") || push!(errs, "species[$t] ($(s.name)).colorbar.scale must be \"auto\" or \"log10\"")
+        s.colorbar.scale == "log10" && (s.color.log || s.color.asinh) &&
+            push!(errs, "species[$t] ($(s.name)).colorbar.scale = \"log10\" is for colour values that are already log10 (log = false, asinh = false)")
+        tk isa Vector && (s.color.log || s.colorbar.scale == "log10") && any(<=(0), tk) &&
+            push!(errs, "species[$t] ($(s.name)).colorbar.ticks must be positive for a log colour field")
     end
+    validate_overlay!(errs, c)
     isempty(errs) || throw(ArgumentError("invalid configuration:\n  " * join(errs, "\n  ")))
     return c
+end
+
+const OVERLAY_POSITIONS = ("bottom_left", "bottom_right", "top_left", "top_right", "bottom", "top")
+const TIME_QUANTITIES = ("age", "time", "redshift", "scale_factor")
+const TIME_UNITS = Dict("s" => 1.0, "yr" => 3.15576e7, "kyr" => 3.15576e10, "Myr" => 3.15576e13, "Gyr" => 3.15576e16)
+
+"""Index of the species shown in the overlay's colour bar (`nothing` if there is none)."""
+function colorbar_species(c::Config)
+    cb = c.output.overlay.colorbar
+    return isempty(cb.species) ? findfirst(s -> !s.color.vector, c.species) : findfirst(s -> s.name == cb.species, c.species)
+end
+
+function validate_overlay!(errs::Vector{String}, c::Config)
+    o = c.output.overlay
+    isnothing(o) && return errs
+    o.font_size > 0 || push!(errs, "output.overlay.font_size must be > 0")
+    try
+        parse(Colorant, o.color)
+    catch
+        push!(errs, "output.overlay.color = \"$(o.color)\" is not a colour name or \"#rrggbb\"")
+    end
+    edge = c.output.flip_y ? "top" : "bottom"          # edge of the written image with the C++ colour-bar rows
+    cb = o.colorbar
+    if !isnothing(cb)
+        if cb.orientation == "horizontal"
+            cb.position in ("top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right") ||
+                push!(errs, "output.overlay.colorbar.position = \"$(cb.position)\" is not one of top, bottom, top_left, top_right, bottom_left, bottom_right (horizontal)")
+        elseif cb.orientation == "vertical"
+            cb.position in ("left", "right", "top_left", "top_right", "bottom_left", "bottom_right") ||
+                push!(errs, "output.overlay.colorbar.position = \"$(cb.position)\" is not one of left, right, top_left, top_right, bottom_left, bottom_right (vertical)")
+        else
+            push!(errs, "output.overlay.colorbar.orientation must be \"horizontal\" or \"vertical\"")
+        end
+        0 < cb.length <= 1 || push!(errs, "output.overlay.colorbar.length must be in (0, 1]")
+        cb.thickness > 0 || push!(errs, "output.overlay.colorbar.thickness must be > 0")
+        cb.margin >= 0 || push!(errs, "output.overlay.colorbar.margin must be ≥ 0")
+        cb.max_labels >= 1 || push!(errs, "output.overlay.colorbar.max_labels must be ≥ 1")
+        t = colorbar_species(c)
+        if isnothing(t)
+            push!(errs, isempty(cb.species) ? "output.overlay.colorbar: no species with a colour map" :
+                        "output.overlay.colorbar.species = \"$(cb.species)\" is not the name of a species")
+        elseif c.species[t].color.vector
+            push!(errs, "output.overlay.colorbar.species = \"$(cb.species)\" has vector colours (no colour map)")
+        end
+        c.output.colorbar && startswith(cb.position, edge) &&
+            push!(errs, "output.overlay.colorbar at the $edge would cover the output.colorbar rows (at the $edge of the image)")
+    end
+    tm = o.time
+    if !isnothing(tm)
+        tm.quantity in TIME_QUANTITIES || push!(errs, "output.overlay.time.quantity = \"$(tm.quantity)\" is not one of $(join(TIME_QUANTITIES, ", "))")
+        if tm.quantity in ("redshift", "scale_factor")
+            isempty(tm.unit) || push!(errs, "output.overlay.time.unit must be empty for quantity = \"$(tm.quantity)\"")
+        else
+            isempty(tm.unit) || haskey(TIME_UNITS, tm.unit) ||
+                push!(errs, "output.overlay.time.unit = \"$(tm.unit)\" is not one of s, yr, kyr, Myr, Gyr")
+        end
+        tm.position in OVERLAY_POSITIONS || push!(errs, "output.overlay.time.position = \"$(tm.position)\" is not one of $(join(OVERLAY_POSITIONS, ", "))")
+        ok = try
+            f = Printf.Format(tm.format)
+            Printf.format(f, 1.25)
+            length(f.formats) == 1
+        catch
+            false
+        end
+        ok || push!(errs, "output.overlay.time.format = \"$(tm.format)\" is not a printf format for one number")
+        c.output.colorbar && startswith(tm.position, edge) &&
+            push!(errs, "output.overlay.time at the $edge would cover the output.colorbar rows (at the $edge of the image)")
+    end
+    return errs
 end

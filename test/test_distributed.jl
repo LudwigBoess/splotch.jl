@@ -48,6 +48,25 @@ end
                 @test n == SYN_NGAS + SYN_NSTAR
             end
         end
+        @testset "data mode draws the overlay with the global ranges" begin
+            ov = Dict("output" => Dict("overlay" => Dict("font_size" => 10.0, "colorbar" => Dict(),
+                                                         "time" => Dict("quantity" => "redshift", "format" => "%.3f"))),
+                      "species" => [Dict("colorbar" => Dict("label" => "T"))])
+            c, r, d = dist_config(SNAPS.s3; extra=merge(ov, Dict("parallel" => Dict("mode" => "data"))))
+            splotch._render_distributed(c, r, pids[1:2]; io=nothing)
+            c1, r1, d1 = dist_config(SNAPS.s3; extra=ov)
+            st = splotch.RenderState(splotch.get_backend("cpu"); io=nothing)
+            splotch.render_frame!(st, splotch.plan_frames(c1, r1)[1])
+            splotch.wait_writes!(st)
+            info(dir) = TOML.parsefile(joinpath(dir, "t00000.toml"))["frame_info"]
+            @test info(d)["color_range"] == info(d1)["color_range"]
+            A = splotch.read_rgb8(joinpath(d, "t00000.png")); B = splotch.read_rgb8(joinpath(d1, "t00000.png"))
+            bar, _ = only(values(st.overlay.bars))
+            opaque = [(bar.at[2] + j, bar.at[1] + i) for i in axes(bar.rgba, 1), j in axes(bar.rgba, 2) if bar.rgba[i, j, 4] == 255]
+            @test length(opaque) > 100
+            @test all(A[y, x] == B[y, x] for (y, x) in opaque)
+            @test count(A .!= B) <= 0.01 * length(A)
+        end
         @testset "data-mode interpolation with ID exchange" begin
             cs = s4_config(2)
             raws = splotch.deep_merge(splotch.config_to_dict(cs), Dict("output" => Dict("raw" => true, "dir" => mktempdir())))

@@ -16,6 +16,8 @@ mutable struct RenderState
     layout::Any                     # (species index per particle, row segments per species)
     cmaps::Any
     ranges::RangeState
+    final::Union{Nothing,Vector{SpeciesRanges}}   # final ranges of the resident data (transformed units)
+    overlay::OverlayCache
     timer::TimerOutput
     io::Union{Nothing,IO}
     prefetch::Dict{Any,Task}
@@ -25,7 +27,7 @@ end
 
 function RenderState(backend; io::Union{Nothing,IO}=stdout)
     return RenderState(backend, RenderScratch(backend), nothing, nothing, 0, nothing, nothing, nothing, nothing, nothing,
-                       RangeState(), TimerOutput(), io, Dict{Any,Task}(), 0.0, Task[])
+                       RangeState(), nothing, OverlayCache(), TimerOutput(), io, Dict{Any,Task}(), 0.0, Task[])
 end
 
 """Wait until at most `k` image writes are pending (rethrows errors of finished writes)."""
@@ -82,8 +84,11 @@ function snapshot_numbers(inp::InputSpec)
     return s1, s2, frac
 end
 
+"""Species setup as a dictionary without the overlay legend (which does not change the particle data)."""
+species_key(s::SpeciesSpec) = (d = to_dict(s); delete!(d, "colorbar"); d)
+
 """Key identifying the particle data of a frame (input, species setup and absorption mode)."""
-data_key(c::Config) = (to_dict(c.input), [to_dict(s) for s in c.species], uses_absorption(c), c.render.absorption_fallback)
+data_key(c::Config) = (to_dict(c.input), species_key.(c.species), uses_absorption(c), c.render.absorption_fallback)
 
 logmsg(state::RenderState, msg) = (isnothing(state.io) || println(state.io, msg); nothing)
 
@@ -147,6 +152,7 @@ function ensure_data!(state::RenderState, cfg::Config)
         final = final_ranges(data, cfg, state.ranges)
         isnothing(state.io) || report_ranges(state.io, data, final, cfg)
         colorize_raw!(state, cfg, final)
+        state.final = final
         KernelAbstractions.synchronize(state.backend)
     end
     state.data_key = key
@@ -200,7 +206,10 @@ function render_float!(state::RenderState, cfg::Config)
     return img
 end
 
-"""Post-process a device float image (tone map, colour bar, gamma) into a host 8-bit image."""
+"""
+Post-process a device float image (tone map, colour bar, gamma) into a host 8-bit image and draw
+the overlay (`output.overlay`) into it.
+"""
 function postprocess(state::RenderState, cfg::Config, img)
     b = state.backend
     xres, yres_ = size(img, 1), size(img, 2)
@@ -227,22 +236,31 @@ function postprocess(state::RenderState, cfg::Config, img)
                                          ndrange=(xres, yres_))
         KernelAbstractions.synchronize(b)
     end
-    return Array(s.img8)
+    img8 = Array(s.img8)
+    isnothing(o.overlay) || @timeit state.timer "overlay" draw_overlay!(img8, state.overlay, cfg, state.final, state.meta)
+    return img8
 end
 
-"""Write the image, raw float image and resolved configuration of a frame."""
-function write_frame_files(f::Frame, img8, rawimg, meta::SnapshotMeta, npart::Int)
+"""
+Write the image, raw float image and resolved configuration of a frame; the frame information
+in the configuration includes the final colour range of every species (transformed units).
+"""
+function write_frame_files(f::Frame, img8, rawimg, meta::SnapshotMeta, npart::Int,
+                           ranges::Union{Nothing,Vector{SpeciesRanges}}=nothing)
     cfg = f.cfg
     isempty(cfg.output.dir) || mkpath(cfg.output.dir)
     p = write_image(f.name, img8, cfg.output.format; flip_y=cfg.output.flip_y)
     isnothing(rawimg) || write_raw(f.name * ".f32", rawimg)
     if cfg.output.write_config
-        write_resolved_config(f.name * ".toml", cfg;
-                              extra=Dict{String,Any}("frame" => f.number, "time" => meta.time, "redshift" => meta.redshift,
-                                                     "particles" => npart))
+        info = Dict{String,Any}("frame" => f.number, "time" => meta.time, "redshift" => meta.redshift, "particles" => npart)
+        isnothing(ranges) || (info["color_range"] = [[short_float(r.color.min), short_float(r.color.max)] for r in ranges])
+        write_resolved_config(f.name * ".toml", cfg; extra=info)
     end
     return p
 end
+
+"""Float32 value as the Float64 with the same shortest decimal representation."""
+short_float(x::Float32) = parse(Float64, string(x))
 
 """
 Render one frame and write its files; returns the image file name. With several Julia threads the
@@ -255,13 +273,13 @@ function render_frame!(state::RenderState, f::Frame)
     img = render_float!(state, cfg)
     img8 = @timeit t "postprocess" postprocess(state, cfg, img)
     rawimg = cfg.output.raw ? Array(img) : nothing
-    meta, npart = state.meta, state.npart
+    meta, npart, ranges = state.meta, state.npart, state.final
     if Threads.nthreads() > 1 && cfg.output.format != "tga"
         @timeit t "write (waiting)" wait_writes!(state, 1)
-        push!(state.writes, Threads.@spawn write_frame_files(f, img8, rawimg, meta, npart))
+        push!(state.writes, Threads.@spawn write_frame_files(f, img8, rawimg, meta, npart, ranges))
         return f.name * "." * cfg.output.format
     end
-    return @timeit t "write" write_frame_files(f, img8, rawimg, meta, npart)
+    return @timeit t "write" write_frame_files(f, img8, rawimg, meta, npart, ranges)
 end
 
 """Print the bounding box of the loaded particles (C++ `bbox`)."""

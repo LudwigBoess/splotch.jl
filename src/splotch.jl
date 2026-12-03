@@ -30,6 +30,10 @@ import GadgetUnits
 import Cosmology
 import Roots
 import ElasticClusterManager
+import MathTeXEngine
+import FreeTypeAbstraction
+import FreeType
+using PrecompileTools: @setup_workload, @compile_workload
 
 export render, load_config, convert_par, merge_frames, Config
 
@@ -52,6 +56,7 @@ include("render/driver.jl")
 include("render/prepare.jl")
 include("render/cpu.jl")
 include("render/cubemap.jl")
+include("render/overlay.jl")
 include("driver.jl")
 include("parallel/comm.jl")
 include("parallel/workers.jl")

@@ -2,8 +2,10 @@
 
 const REFERENCE_TABLES = [("input", InputSpec), ("input.units", UnitsSpec), ("input.interpolation", InterpolationSpec),
                           ("[[species]]", SpeciesSpec), ("species.size / color / intensity / absorption", FieldSpec),
-                          ("species.filter", HookSpec), ("camera", CameraSpec), ("render", RenderSpec),
-                          ("output", OutputSpec), ("scenes", ScenesSpec), ("parallel", ParallelSpec),
+                          ("species.filter", HookSpec), ("species.colorbar", ColorbarLabelSpec), ("camera", CameraSpec),
+                          ("render", RenderSpec), ("output", OutputSpec), ("output.overlay", OverlaySpec),
+                          ("output.overlay.colorbar", ColorbarOverlaySpec), ("output.overlay.time", TimeOverlaySpec),
+                          ("scenes", ScenesSpec), ("parallel", ParallelSpec),
                           ("diagnostics", DiagnosticsSpec)]
 
 typename(T) = T isa Union ? join(sort([typename(t) for t in Base.uniontypes(T) if t !== Nothing]), " | ") * " (optional)" :

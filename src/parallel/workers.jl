@@ -127,6 +127,7 @@ function worker_load_phase2(rank::Int, cfg::Config, nparts::Int, data::Vector{Sp
     st.outbox = nothing
     final = final_ranges(data, cfg, rs.ranges)
     @timeit t "normalize" colorize_raw!(rs, cfg, final)
+    rs.final = final
     KernelAbstractions.synchronize(rs.backend)
     rs.data_key = data_key(cfg)
     st.key = (data_key(cfg), rank, nparts)
@@ -155,16 +156,7 @@ function worker_write_summed(f::Frame, nparticles::Int)
     s = st.rs.scratch
     copyto!(s.img, st.himg)
     img8 = postprocess(st.rs, cfg, s.img)
-    isempty(cfg.output.dir) || mkpath(cfg.output.dir)
-    p = write_image(f.name, img8, cfg.output.format; flip_y=cfg.output.flip_y)
-    cfg.output.raw && write_raw(f.name * ".f32", st.himg)
-    if cfg.output.write_config
-        m = st.rs.meta
-        write_resolved_config(f.name * ".toml", cfg; extra=Dict{String,Any}("frame" => f.number, "time" => m.time,
-                                                                             "redshift" => m.redshift,
-                                                                             "particles" => nparticles))
-    end
-    return p
+    return write_frame_files(f, img8, cfg.output.raw ? st.himg : nothing, st.rs.meta, nparticles, st.rs.final)
 end
 
 """Render `frames` data-parallel on the group `c`; returns written files and timing info."""
@@ -206,7 +198,7 @@ function source_key(c::Config)
     c.input.interpolation.mode == 0 && return data_key(c)
     s1, s2, _ = snapshot_numbers(c.input)
     inp = to_dict(c.input); delete!(inp, "fidx")
-    return (inp, s1, s2, [to_dict(s) for s in c.species], uses_absorption(c), c.render.absorption_fallback)
+    return (inp, s1, s2, species_key.(c.species), uses_absorption(c), c.render.absorption_fallback)
 end
 
 """Chunks of consecutive frames sharing snapshot data, each split into at most `nunits` pieces."""

@@ -1,14 +1,16 @@
 # Time interpolation between two snapshots (C++ `particle_interpolate`), matching particles by ID
 # within each species.
 
+"""Cosmology of a snapshot header (flat or curved ΛCDM without radiation, as Gadget's background)."""
+snapshot_cosmology(m::SnapshotMeta) = Cosmology.cosmology(h=m.h0, OmegaM=m.omega_m, OmegaK=1 - m.omega_m - m.omega_l, OmegaR=0)
+
 """
     cosmic_dt(meta1, meta2) -> seconds
 
-Cosmic time between the scale factors of two snapshots for the header cosmology (flat or curved
-ΛCDM without radiation, consistent with Gadget's background), from Cosmology.jl.
+Cosmic time between the scale factors of two snapshots for the header cosmology, from Cosmology.jl.
 """
 function cosmic_dt(m1::SnapshotMeta, m2::SnapshotMeta)
-    c = Cosmology.cosmology(h=m1.h0, OmegaM=m1.omega_m, OmegaK=1 - m1.omega_m - m1.omega_l, OmegaR=0)
+    c = snapshot_cosmology(m1)
     age(a) = Cosmology.Unitful.ustrip(Cosmology.age(Cosmology.s, c, 1 / a - 1))
     return age(m2.time) - age(m1.time)
 end
@@ -165,7 +167,7 @@ const SNAP_CACHE_LOCK = ReentrantLock()
 
 """One snapshot (this process's share) per species with IDs (and velocities), cached."""
 function cached_interp_snapshot(cfg::Config, snap::Int, part::Int, nparts::Int, vel::Bool)
-    key = (cfg.input.snapshot, snap, part, nparts, vel, [to_dict(s) for s in cfg.species], to_dict(cfg.input.units))
+    key = (cfg.input.snapshot, snap, part, nparts, vel, species_key.(cfg.species), to_dict(cfg.input.units))
     hit = lock(SNAP_CACHE_LOCK) do
         i = findfirst(p -> first(p) == key, SNAP_CACHE)
         isnothing(i) ? nothing : last(SNAP_CACHE[i])

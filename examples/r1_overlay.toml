@@ -1,0 +1,48 @@
+# Gas of a galaxy cluster (d239105 agn_myvisc, snapshot 45) with an in-frame colour bar of the gas
+# temperature (LaTeX labels in New Computer Modern) and the cosmic age as a time stamp.
+#   julia --project=<env> bin/splotch.jl examples/r1_overlay.toml
+# The temperature range is fixed so that the colour bar is the same in every frame of a movie.
+
+[input]
+snapshot = "/lus/flare/projects/CRsInCosmoSims/Gadget/Dianoga/d239105/agn_myvisc/snapdir_%03d/snap_%03d"
+fidx = 45
+
+[[species]]
+name = "gas"
+ptype = 0
+size = { block = "HSML", fac = 0.5 }
+color = { block = "TEMP", log = true, range = "fixed", min = 4.0, max = 8.0 }   # log10 T [K]
+intensity = { block = "RHO", log = true, range = "first_frame" }
+colormap = "OldSplotch"
+brightness = 3.0
+colorbar = { label = 'T\;[\mathrm{K}]' }          # ticks = "auto" or values, e.g. [1e5, 1e6, 1e7]
+
+[camera]
+position = [1532.72, -2891.99, 18713.64]
+lookat = [1532.72, -2891.99, -1286.36]
+sky = [0.0, 1.0, 0.0]
+fov = 15.0
+
+[render]
+backend = "cpu"          # "oneapi" on Aurora, "cuda", "rocm", "metal"
+
+[output]
+file = "r1_overlay_"
+xres = 1920
+yres = 1080
+
+[output.overlay]
+font_size = 0.04         # fraction of the frame height
+color = "white"
+
+[output.overlay.colorbar]
+species = "gas"
+orientation = "horizontal"   # or "vertical"
+position = "top"             # top, bottom (horizontal), left, right (vertical), top_left, ..., bottom_right
+length = 0.8                 # fraction of the frame width (height for vertical bars)
+
+[output.overlay.time]
+quantity = "age"             # "age", "time", "redshift", "scale_factor"
+unit = "Gyr"
+format = "%.2f"
+position = "bottom_left"

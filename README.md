@@ -73,7 +73,8 @@ yres = 1080
 All parameters, their defaults and meanings: [docs/parameters.md](docs/parameters.md) (generated
 with `splotch.parameter_reference()`). Unknown keys are an error. Examples in `examples/`: gas and
 stars, independent absorption, a cosmic-ray quantity computed by a user function, a camera orbit
-with time interpolation, an Aurora multi-GPU job script and frame → MP4 assembly.
+with time interpolation, a colour bar and time stamp in the frame, an Aurora multi-GPU job script
+and frame → MP4 assembly.
 
 ## CPUs
 
@@ -119,6 +120,26 @@ table with render times and needs no external data.
   renders.
 - Each frame writes its resolved parameters (`<frame>.toml`). Touching a file `stop` in the working
   directory ends the run after the current frame.
+- **Colour bar and time stamp in the frame** (`[output.overlay]`, `examples/r1_overlay.toml`): a
+  colour bar of one species over its final colour range, horizontal or vertical at any edge or
+  corner, with white frame, ticks (decades and `m × 10ⁿ` minor ticks for `log` fields) and LaTeX
+  tick labels and legend in New Computer Modern (MathTeXEngine + FreeType, no LaTeX installation
+  needed); and a time stamp (cosmic age from the snapshot's cosmology, simulation time, redshift
+  or scale factor). The overlay is drawn into the written 8-bit frames only (not the raw image),
+  costs about 4 ms per new colour bar and 0.05 ms per frame once cached at 1080p, stays inside
+  the circle of dome masters and is skipped for box faces. The final colour ranges of every frame
+  are recorded in its `.toml` (`frame_info.color_range`).
+
+  ```toml
+  [[species]]
+  colorbar = { label = 'T\;[\mathrm{K}]' }
+  [output.overlay.colorbar]
+  orientation = "vertical"
+  position = "bottom_right"
+  [output.overlay.time]
+  quantity = "age"
+  unit = "Gyr"
+  ```
 - `examples/frames_to_mp4.jl` assembles frames with FFMPEG.jl.
 - **Combining two renders** (e.g. gas and shocks rendered separately) frame by frame:
   `merge_frames` writes per-channel weighted sums `clamp(wa·A + wb·B)`, reads each pair of input
