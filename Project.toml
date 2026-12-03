@@ -36,10 +36,6 @@ ImageMagick = "6218d12a-5da1-5696-b52f-db25d2ecc6d1"
 Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
 oneAPI = "8f75cd03-7ff8-4ecb-9b8f-daf728133b1b"
 
-[sources]
-GadgetIO = {path = "/home/lboess/.julia/dev/GadgetIO"}
-GadgetUnits = {path = "/home/lboess/.julia/dev/GadgetUnits"}
-
 [extensions]
 splotchAMDGPUExt = "AMDGPU"
 splotchCUDAExt = "CUDA"
