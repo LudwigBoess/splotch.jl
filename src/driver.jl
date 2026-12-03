@@ -173,7 +173,7 @@ function frame_geometry(cfg::Config; boxsize::Real)
     return frame_geometry(pos, look, sky, center; xres=cfg.output.xres, yres=yres(cfg.output), fov=cfg.camera.fov,
                           perspective=cfg.camera.projection != "orthographic", zmin=cfg.camera.zmin,
                           zmax=cfg.camera.zmax, minrad=cfg.render.minrad_pix, periodic=cfg.input.periodic,
-                          boxsize=boxsize, tile=tile_size(cfg.render))
+                          boxsize=boxsize, tile=tile_size(cfg.render, cfg.output.xres, yres(cfg.output)))
 end
 
 """
@@ -218,10 +218,15 @@ function postprocess(state::RenderState, cfg::Config, img)
     end
     o = cfg.output
     enhance = o.gamma != 1 || o.brightness != 0 || o.contrast != 1
-    postprocess_kernel!(b, (16, 16))(s.img8, img, s.bar, Int32(nbars), cfg.render.a_eq_e, enhance,
-                                     Float32(o.gamma), Float32(o.contrast), Float32(o.brightness);
-                                     ndrange=(xres, yres_))
-    KernelAbstractions.synchronize(b)
+    if b isa KernelAbstractions.CPU
+        postprocess_cpu!(s.img8, img, s.bar, Int32(nbars), cfg.render.a_eq_e, enhance, Float32(o.gamma),
+                         Float32(o.contrast), Float32(o.brightness))
+    else
+        postprocess_kernel!(b, (16, 16))(s.img8, img, s.bar, Int32(nbars), cfg.render.a_eq_e, enhance,
+                                         Float32(o.gamma), Float32(o.contrast), Float32(o.brightness);
+                                         ndrange=(xres, yres_))
+        KernelAbstractions.synchronize(b)
+    end
     return Array(s.img8)
 end
 

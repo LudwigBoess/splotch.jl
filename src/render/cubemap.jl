@@ -101,7 +101,7 @@ function render_cubemap!(state, cfg::Config)
     for (k, (d, s)) in enumerate(zip(dirs, skies))
         g = frame_geometry(pos, pos + d, s, pos; xres=fres, yres=fres, fov=fov, perspective=true, zmin=cfg.camera.zmin,
                            zmax=cfg.camera.zmax, minrad=minrad_face, periodic=cfg.input.periodic,
-                           boxsize=state.meta.boxsize, tile=tile_size(rc), rcorr_power=2, aniso=true)
+                           boxsize=state.meta.boxsize, tile=tile_size(rc, fres, fres), rcorr_power=2, aniso=true)
         img = render_image!(state.scratch, state.dev, g, rc; timer=state.timer)
         copyto!(view(faces, :, :, :, k), img)
     end

@@ -144,8 +144,10 @@ end
 emission = absorption additively (order-free, splittable over workers); `false` composites the
 particles in `sort` order (`"none"`, `"z"`, `"value"`, `"value_reverse"`, `"size"`) with grey
 absorption `gray_absorption` or independent absorption per species. `minrad_pix` is the minimum
-splat radius in pixels. `tile_size` (pixels per tile side; 0: 32 on GPUs, 16 on the CPU),
-`batch_size` and `max_pairs` tune the renderer;
+splat radius in pixels. `tile_size` (pixels per tile side; 0: 32 on GPUs, 16–64 on the CPU
+depending on image size and threads), `batch_size` and `max_pairs` tune the renderer;
+`cpu_renderer` selects the CPU renderer: `"threads"` (default, a threaded loop over each splat's
+pixels) or `"kernels"` (the KernelAbstractions renderer used on GPUs);
 `cull_threshold` drops particles whose peak contribution is below it (0 = off).
 `absorption_taylor_limit > 0` reproduces C++ `INDEPENDENT_A`: particles whose smallest absorption
 channel is below it are rendered as pure emission (C++ uses √(40/2²⁰) ≈ 0.0062); 0 (default)
@@ -163,6 +165,7 @@ keeps the continuous update.
     max_pairs::Int = 1 << 27
     cull_threshold::Float64 = 0.0
     absorption_taylor_limit::Float64 = 0.0
+    cpu_renderer::String = "threads"
 end
 
 """
@@ -265,8 +268,20 @@ fixvalue(f::FieldSpec, field::Symbol) = something(f.fix, default_fix(field))
 
 yres(o::OutputSpec) = o.yres > 0 ? o.yres : o.xres
 
-"""Tile size for a backend: `render.tile_size`, or 32 on GPUs and 16 on the CPU when 0."""
-tile_size(r::RenderSpec) = r.tile_size > 0 ? r.tile_size : (r.backend == "cpu" ? 16 : 32)
+"""
+Tile size for an `xres × yres` image: `render.tile_size`, or when 0: 32 on GPUs and with the CPU
+kernel renderer 16; with the threaded CPU renderer the largest of 64, 32 that gives at least
+one tile per thread, else 16.
+"""
+function tile_size(r::RenderSpec, xres::Integer, yres::Integer)
+    r.tile_size > 0 && return r.tile_size
+    r.backend == "cpu" || return 32
+    r.cpu_renderer == "threads" || return 16
+    for T in (64, 32)
+        cld(xres, T) * cld(yres, T) >= Threads.nthreads() && return T
+    end
+    return 16
+end
 
 """Check value-level constraints that the schema types cannot express."""
 function validate(c::Config)
@@ -285,7 +300,10 @@ function validate(c::Config)
     c.camera.box && c.camera.eye_separation != 0 && push!(errs, "camera.box and camera.eye_separation cannot be combined")
     c.render.backend in BACKENDS || push!(errs, "render.backend = \"$(c.render.backend)\" is not one of $(join(BACKENDS, ", "))")
     haskey(SORT_MODES, c.render.sort) || push!(errs, "render.sort = \"$(c.render.sort)\" is not one of $(join(keys(SORT_MODES), ", "))")
-    c.render.tile_size in (0, 8, 16, 32) || push!(errs, "render.tile_size must be 0 (automatic), 8, 16 or 32")
+    c.render.tile_size in (0, 8, 16, 32, 64) || push!(errs, "render.tile_size must be 0 (automatic), 8, 16, 32 or 64")
+    c.render.tile_size == 64 && !(c.render.backend == "cpu" && c.render.cpu_renderer == "threads") &&
+        push!(errs, "render.tile_size = 64 needs the threaded CPU renderer (backend = \"cpu\", cpu_renderer = \"threads\")")
+    c.render.cpu_renderer in ("threads", "kernels") || push!(errs, "render.cpu_renderer must be \"threads\" or \"kernels\"")
     c.render.minrad_pix >= 0 || push!(errs, "render.minrad_pix must be ≥ 0")
     c.output.format in OUTPUT_FORMATS || push!(errs, "output.format = \"$(c.output.format)\" is not one of $(join(OUTPUT_FORMATS, ", "))")
     c.output.xres > 0 || push!(errs, "output.xres must be > 0")

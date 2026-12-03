@@ -190,6 +190,7 @@ Data ranges per species of the raw fields on the device (transformed colour, int
 absorption; plain size), as the host `transform_species!` computes them.
 """
 function raw_ranges(state, cfg::Config)
+    state.backend isa KernelAbstractions.CPU && return raw_ranges_cpu(state, cfg)
     B = state.buf
     n = state.npart
     spc, segs = state.layout
@@ -206,6 +207,78 @@ function raw_ranges(state, cfg::Config)
         ra = isnothing(a) ? FieldRange() :
              reduce(merge, (field_range(col(1 + nc + c), spc, rows, n, t, a.log, a.asinh) for c in 1:(a.vector ? 3 : 1)))
         SpeciesRanges(rc, ri, rs, ra)
+    end
+end
+
+"""Columns and transforms of the normalised fields of one species (for `raw_ranges_cpu`)."""
+struct RangeSpec
+    ncol::Int32            # colour channels (columns 2 : 1+ncol)
+    col_log::Bool
+    col_asinh::Bool
+    int_log::Bool
+    abs_first::Int32       # first absorption column (0: no absorption field)
+    nabs::Int32
+    abs_log::Bool
+    abs_asinh::Bool
+end
+
+@inline function range_update(lo::Float32, hi::Float32, x::Float32, log::Bool, asinh::Bool)
+    if log
+        (x > 0.0f0 && isfinite(x)) || return lo, hi
+        x = log10(x)
+    elseif asinh
+        x = Base.asinh(x)
+    end
+    return min(lo, x), max(hi, x)
+end
+
+function ranges_chunk!(out, rows, F, r, spc, specs)
+    nt = length(specs)
+    loc = Matrix{Float32}(undef, 8, nt)        # (lo, hi) of colour, intensity, size, absorption
+    for t in 1:nt, f in 1:4
+        loc[2*f-1, t] = 1.0f37; loc[2*f, t] = -1.0f37
+    end
+    @inbounds for i in rows
+        t = Int(spc[i])
+        q = specs[t]
+        lo, hi = loc[1, t], loc[2, t]
+        for c in 1:Int(q.ncol)
+            lo, hi = range_update(lo, hi, F[i, 1+c], q.col_log, q.col_asinh)
+        end
+        loc[1, t] = lo; loc[2, t] = hi
+        loc[3, t], loc[4, t] = range_update(loc[3, t], loc[4, t], F[i, 1], q.int_log, false)
+        loc[5, t], loc[6, t] = range_update(loc[5, t], loc[6, t], r[i], false, false)
+        if q.abs_first > 0
+            lo, hi = loc[7, t], loc[8, t]
+            for c in 0:Int(q.nabs)-1
+                lo, hi = range_update(lo, hi, F[i, Int(q.abs_first)+c], q.abs_log, q.abs_asinh)
+            end
+            loc[7, t] = lo; loc[8, t] = hi
+        end
+    end
+    out[] = loc
+    return nothing
+end
+
+"""`raw_ranges` for the CPU backend: one threaded pass over all particles and fields."""
+function raw_ranges_cpu(state, cfg::Config)
+    B = state.buf
+    n = state.npart
+    spc, _ = state.layout
+    nc, _ = field_columns(cfg)
+    specs = Tuple(RangeSpec(sp.color.vector ? 3 : 1, sp.color.log, sp.color.asinh, sp.intensity.log,
+                            isnothing(sp.absorption) ? 0 : 2 + nc, isnothing(sp.absorption) ? 0 : (sp.absorption.vector ? 3 : 1),
+                            !isnothing(sp.absorption) && sp.absorption.log, !isnothing(sp.absorption) && sp.absorption.asinh)
+                  for sp in cfg.species)
+    nch = max(1, min(Threads.nthreads(), n ÷ 16384))
+    parts = [Ref{Matrix{Float32}}() for _ in 1:nch]
+    Threads.@threads :dynamic for c in 1:nch
+        lo = 1 + div((c - 1) * n, nch); hi = div(c * n, nch)
+        ranges_chunk!(parts[c], lo:hi, B.F, B.r, spc, specs)
+    end
+    return map(enumerate(cfg.species)) do (t, sp)
+        fr(f) = FieldRange(minimum(p[][2*f-1, t] for p in parts), maximum(p[][2*f, t] for p in parts))
+        SpeciesRanges(fr(1), fr(2), fr(3), isnothing(sp.absorption) ? FieldRange() : fr(4))
     end
 end
 

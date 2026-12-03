@@ -385,6 +385,11 @@ Post-processing per pixel: tone map `1 − e^{−τ}` (additive mode), colour ba
 @kernel function postprocess_kernel!(img8, @Const(img), @Const(bar), nbars::Int32, tonemap::Bool,
                                      enhance::Bool, gamma::Float32, contrast::Float32, bright::Float32)
     x, y = @index(Global, NTuple)
+    postprocess_pixel!(img8, img, bar, nbars, tonemap, enhance, gamma, contrast, bright, x, y)
+end
+
+@inline function postprocess_pixel!(img8, img, bar, nbars::Int32, tonemap::Bool, enhance::Bool, gamma::Float32,
+                                    contrast::Float32, bright::Float32, x::Int, y::Int)
     yres = size(img, 2)
     @inbounds for c in 1:3
         v = img[x, y, c]
@@ -396,4 +401,17 @@ Post-processing per pixel: tone map `1 − e^{−τ}` (additive mode), colour ba
         enhance && (v = contrast * max(v, 0.0f0)^gamma + bright)
         img8[x, y, c] = unsafe_trunc(UInt8, clamp(256.0f0 * v, 0.0f0, 255.0f0))
     end
+    return nothing
+end
+
+"""Post-processing on the CPU backend: the per-pixel body of `postprocess_kernel!` in a threaded loop."""
+function postprocess_cpu!(img8, img, bar, nbars::Int32, tonemap::Bool, enhance::Bool, gamma::Float32,
+                          contrast::Float32, bright::Float32)
+    xres, yres = size(img, 1), size(img, 2)
+    Threads.@threads :dynamic for y in 1:yres
+        for x in 1:xres
+            postprocess_pixel!(img8, img, bar, nbars, tonemap, enhance, gamma, contrast, bright, x, y)
+        end
+    end
+    return img8
 end

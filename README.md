@@ -75,6 +75,13 @@ with `splotch.parameter_reference()`). Unknown keys are an error. Examples in `e
 stars, independent absorption, a cosmic-ray quantity computed by a user function, a camera orbit
 with time interpolation, an Aurora multi-GPU job script and frame → MP4 assembly.
 
+## CPUs
+
+`render.backend = "cpu"` (the default) renders with all Julia threads (`julia -t <n>`). On one
+Aurora node (2 × 52 cores, `-t 104`) a frame of 2–4 million particles takes 0.10–0.16 s at 1080p
+and 0.26–0.45 s at 4K, 1.1–1.3 times the time of C++ Splotch with 104 OpenMP threads (compositing
+0.9–1.1 times).
+
 ## GPUs
 
 Set `render.backend` to `"cuda"`, `"rocm"`, `"oneapi"` or `"metal"` and add the matching package
@@ -150,8 +157,11 @@ Changed:
 
 - **Parameters** are TOML with strict keys (C++ ignores unknown keys). Defaults follow C++ except
   the output format (PNG). Each frame writes `<frame>.toml` instead of `<frame>.log`.
-- **Renderer:** one tile-binned KernelAbstractions renderer for all devices; native `exp` instead
-  of the quantised table, circular footprints, Float32, arbitrary summation order.
+- **Renderer:** a tile-binned KernelAbstractions renderer on GPUs and, for `backend = "cpu"`, a
+  threaded renderer that loops over each splat's pixels (separable Gaussian, vectorised compositing
+  update; `render.cpu_renderer = "kernels"` selects the KernelAbstractions renderer on the CPU).
+  Both evaluate the same splat model and agree to Float32 rounding. Native `exp` instead of the
+  quantised table, circular footprints, Float32, arbitrary summation order in additive mode.
 - **Gadget input:** every sub-file is read with its own INFO block (C++ uses sub-file 0 only and
   misreads OpenGadget3 snapshots whose sub-files differ in particle types). A block absent for a
   particle type selects the fallback value (C++ reads unrelated data). Vector colours with `log`

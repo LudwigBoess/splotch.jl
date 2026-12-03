@@ -103,9 +103,10 @@ mutable struct RenderScratch
     list::Any; keys::Any
     img::Any; img8::Any; bar::Any
     cubemap_key::Any; cubemap_map::Any
+    cpubins::Any
 end
 RenderScratch(backend) = RenderScratch(backend, 0, ntuple(_ -> nothing, 16)..., 0, nothing, nothing, nothing,
-                                       0, nothing, nothing, nothing, nothing, nothing, nothing, nothing)
+                                       0, nothing, nothing, nothing, nothing, nothing, nothing, nothing, nothing)
 
 function ensure_particles!(s::RenderScratch, n::Int, indep::Bool, aniso::Bool=false)
     b = s.backend
@@ -221,6 +222,7 @@ accumulates `Σ att·e` (the optical depth); compositing modes give the final li
 function render_image!(s::RenderScratch, d::DeviceParticles, g::FrameGeom, rcfg::RenderSpec;
                        timer::TimerOutput=TimerOutput())
     b = s.backend
+    b isa KernelAbstractions.CPU && rcfg.cpu_renderer == "threads" && return render_image_cpu!(s, d, g, rcfg; timer)
     xres, yres = Int(g.xres), Int(g.yres)
     ensure_image!(s, xres, yres, isnothing(s.bar) ? 0 : size(s.bar, 2))
     fill!(s.img, 0.0f0)
