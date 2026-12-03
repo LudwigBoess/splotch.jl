@@ -31,9 +31,43 @@ const BACKEND_PACKAGES = Dict("cuda" => :CUDA, "rocm" => :AMDGPU, "oneapi" => :o
 function load_backend_package(name::AbstractString)
     name == "cpu" && return
     pkg = BACKEND_PACKAGES[name]
-    isdefined(Main, pkg) || Core.eval(Main, :(using $pkg))
+    isdefined(Main, pkg) && return
+    if name == "oneapi"
+        keep_julia_segv_handler() do
+            Core.eval(Main, :(using $pkg))
+            Base.invokelatest(warm_up_backend, Val(:oneapi))
+        end
+    else
+        Core.eval(Main, :(using $pkg))
+    end
     return
 end
+
+"""Initialise a GPU driver by allocating and running a trivial kernel (extensions add methods)."""
+warm_up_backend(::Val) = nothing
+
+"""
+    keep_julia_segv_handler(f)
+
+Run `f` and restore Julia's SIGSEGV handler afterwards if `f` replaced it. The Intel compute
+runtime installs its own SIGSEGV handler (for shared-memory page faults) when the driver starts;
+with several Julia threads it intercepts Julia's GC safepoint signals and crashes. splotch uses
+device memory only, so Julia's handler is put back in front.
+"""
+function keep_julia_segv_handler(f)
+    Sys.islinux() || return f()
+    SIGSEGV = Cint(11)
+    old = zeros(UInt8, 512); cur = zeros(UInt8, 512)
+    ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}), SIGSEGV, C_NULL, old)
+    r = f()
+    ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}), SIGSEGV, C_NULL, cur)
+    if cur != old
+        ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}), SIGSEGV, old, C_NULL)
+        SEGV_RESTORED[] = true
+    end
+    return r
+end
+const SEGV_RESTORED = Ref(false)
 
 """Device copy of `ParticleData` (view-independent), kept resident across frames."""
 struct DeviceParticles{V<:AbstractVector{Float32}}
@@ -68,9 +102,10 @@ mutable struct RenderScratch
     npairs::Int
     list::Any; keys::Any
     img::Any; img8::Any; bar::Any
+    cubemap_key::Any; cubemap_map::Any
 end
 RenderScratch(backend) = RenderScratch(backend, 0, ntuple(_ -> nothing, 16)..., 0, nothing, nothing, nothing,
-                                       0, nothing, nothing, nothing, nothing, nothing)
+                                       0, nothing, nothing, nothing, nothing, nothing, nothing, nothing)
 
 function ensure_particles!(s::RenderScratch, n::Int, indep::Bool, aniso::Bool=false)
     b = s.backend

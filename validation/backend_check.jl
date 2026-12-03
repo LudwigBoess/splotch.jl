@@ -54,7 +54,7 @@ end
 function main(backend; regenerate=false)
     setup_env(backend)
     @eval using splotch, StableRNGs, ImageQualityIndexes, GadgetIO, TOML
-    isnothing(BACKEND_PKG[backend]) || @eval using $(Symbol(BACKEND_PKG[backend]))
+    Base.invokelatest(getfield(Main, :splotch).load_backend_package, backend)
     Base.invokelatest(run_checks, backend, regenerate)
 end
 
@@ -62,7 +62,7 @@ function run_checks(backend, regenerate)
     include(joinpath(PKGDIR, "test", "generate_snapshots.jl"))
     dir = mktempdir()
     snap = joinpath(dir, "s2_000")
-    Base.invokelatest(write_s2, snap)
+    @invokelatest write_s2(snap)
     refdir = joinpath(PKGDIR, "test", "reference", "backend_check")
     mkpath(refdir)
     println("backend: $backend")

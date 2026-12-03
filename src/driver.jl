@@ -119,7 +119,7 @@ function frame_geometry(cfg::Config; boxsize::Real)
     return frame_geometry(pos, look, sky, center; xres=cfg.output.xres, yres=yres(cfg.output), fov=cfg.camera.fov,
                           perspective=cfg.camera.projection != "orthographic", zmin=cfg.camera.zmin,
                           zmax=cfg.camera.zmax, minrad=cfg.render.minrad_pix, periodic=cfg.input.periodic,
-                          boxsize=boxsize, tile=cfg.render.tile_size)
+                          boxsize=boxsize, tile=tile_size(cfg.render))
 end
 
 """

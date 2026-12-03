@@ -144,7 +144,8 @@ end
 emission = absorption additively (order-free, splittable over workers); `false` composites the
 particles in `sort` order (`"none"`, `"z"`, `"value"`, `"value_reverse"`, `"size"`) with grey
 absorption `gray_absorption` or independent absorption per species. `minrad_pix` is the minimum
-splat radius in pixels. `tile_size`, `batch_size` and `max_pairs` tune the renderer;
+splat radius in pixels. `tile_size` (pixels per tile side; 0: 32 on GPUs, 16 on the CPU),
+`batch_size` and `max_pairs` tune the renderer;
 `cull_threshold` drops particles whose peak contribution is below it (0 = off).
 `absorption_taylor_limit > 0` reproduces C++ `INDEPENDENT_A`: particles whose smallest absorption
 channel is below it are rendered as pure emission (C++ uses √(40/2²⁰) ≈ 0.0062); 0 (default)
@@ -157,7 +158,7 @@ keeps the continuous update.
     absorption_fallback::Float64 = 0.001
     sort::String = "z"
     minrad_pix::Float64 = 1.0
-    tile_size::Int = 16
+    tile_size::Int = 0
     batch_size::Int = 256
     max_pairs::Int = 1 << 27
     cull_threshold::Float64 = 0.0
@@ -264,6 +265,9 @@ fixvalue(f::FieldSpec, field::Symbol) = something(f.fix, default_fix(field))
 
 yres(o::OutputSpec) = o.yres > 0 ? o.yres : o.xres
 
+"""Tile size for a backend: `render.tile_size`, or 32 on GPUs and 16 on the CPU when 0."""
+tile_size(r::RenderSpec) = r.tile_size > 0 ? r.tile_size : (r.backend == "cpu" ? 16 : 32)
+
 """Check value-level constraints that the schema types cannot express."""
 function validate(c::Config)
     errs = String[]
@@ -281,7 +285,7 @@ function validate(c::Config)
     c.camera.box && c.camera.eye_separation != 0 && push!(errs, "camera.box and camera.eye_separation cannot be combined")
     c.render.backend in BACKENDS || push!(errs, "render.backend = \"$(c.render.backend)\" is not one of $(join(BACKENDS, ", "))")
     haskey(SORT_MODES, c.render.sort) || push!(errs, "render.sort = \"$(c.render.sort)\" is not one of $(join(keys(SORT_MODES), ", "))")
-    c.render.tile_size in (8, 16, 32) || push!(errs, "render.tile_size must be 8, 16 or 32")
+    c.render.tile_size in (0, 8, 16, 32) || push!(errs, "render.tile_size must be 0 (automatic), 8, 16 or 32")
     c.render.minrad_pix >= 0 || push!(errs, "render.minrad_pix must be ≥ 0")
     c.output.format in OUTPUT_FORMATS || push!(errs, "output.format = \"$(c.output.format)\" is not one of $(join(OUTPUT_FORMATS, ", "))")
     c.output.xres > 0 || push!(errs, "output.xres must be > 0")
