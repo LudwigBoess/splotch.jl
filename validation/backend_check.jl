@@ -54,7 +54,7 @@ end
 function main(backend; regenerate=false)
     setup_env(backend)
     @eval using splotch, StableRNGs, ImageQualityIndexes, GadgetIO, TOML
-    Base.invokelatest(getfield(Main, :splotch).load_backend_package, backend)
+    @eval splotch.load_backend_package($backend)
     Base.invokelatest(run_checks, backend, regenerate)
 end
 
