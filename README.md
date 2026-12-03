@@ -12,8 +12,8 @@ along the line of sight, Splotch colour maps and parameters) is the same, but th
 implementation: parameters are TOML files, Gadget input goes through GadgetIO.jl, multi-process
 rendering uses Distributed.jl, and several behaviours differ from C++ Splotch (see
 [Differences from C++ Splotch](#differences-from-c-splotch)). Images are meant to be visually
-equivalent to C++ Splotch, not bit-identical; on the regression cases the 8-bit images agree with
-C++ Splotch to PSNR 64–85 dB.
+equivalent to C++ Splotch, not bit-identical: on the regression cases with the classic projections
+the 8-bit images agree with C++ Splotch to PSNR 64–85 dB (SSIM ≥ 0.9998).
 
 ## Credits
 
@@ -83,7 +83,11 @@ kernel arithmetic is Float32 and uses integer atomics only, so Metal works too.
 
 **Aurora (Intel PVC):** `module use /soft/modulefiles; module load libraries/julia/1.13` configures
 oneAPI.jl to use the system driver stack. One process per GPU tile: `ZE_AFFINITY_MASK=<0..11>`, or
-let splotch select the tile from the launcher's local rank.
+let splotch select the tile from the launcher's local rank. The Intel compute runtime installs a
+SIGSEGV handler that crashes multithreaded Julia at random; when splotch loads oneAPI it puts
+Julia's handler back in front (splotch uses device memory only). If you load oneAPI yourself
+before splotch, either run Julia with one thread or call `splotch.load_backend_package("oneapi")`
+first. One PVC tile renders a 1080p frame of 2–4 million particles in 0.05–0.1 s.
 
 **Checking a backend:** `julia validation/backend_check.jl cuda` (or `rocm`, `metal`, `oneapi`)
 creates a temporary environment, renders five test scenes of a synthetic snapshot and compares
