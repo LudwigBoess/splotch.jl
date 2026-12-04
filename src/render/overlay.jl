@@ -3,7 +3,7 @@
 # Computer Modern), FreeType rasterises the glyphs, and bar, frame and ticks are drawn with exact
 # area coverage. Every annotation is a premultiplied RGBA sprite in written-image coordinates
 # (row 1 at the top of the written file), cached across frames and composited with an exact
-# integer "over".
+# integer "over". On dome masters the sprites are laid out in a flat panel and wrapped onto the dome.
 
 const RGB32 = NTuple{3,Float32}
 
@@ -570,6 +570,123 @@ function stamp_sprite(text::AbstractString, xres::Int, yres::Int, fs::Real, col:
     return Sprite(cv, (b[1], b[2]))
 end
 
+# ------------------------------------------------------------------------ curved dome overlay
+# Dome masters are azimuthal-equidistant (zenith angle θ = ρ·π/2 at radius ρ of the inscribed
+# circle). The overlay is laid out in a flat panel with one panel pixel per radial master pixel,
+# and each sprite is wrapped onto the dome around its centre with δ radians per pixel along and
+# across its centre row: path "great_circle" puts the centre row on the great circle through the
+# sprite centre along the circle of constant θ, the other rows on circles parallel to it; path
+# "elevation" puts the rows on circles of constant θ and the columns on meridians.
+
+"""
+Overlay panel of a dome master: master radius `R` and radians per radial pixel `δ`, panel size
+`w × h` and font size `fs` in pixels, elevation of the panel's bottom edge above the rim and
+azimuth of its centre (radians), and whether sprites follow great circles.
+"""
+struct DomePanel
+    R::Float64
+    δ::Float64
+    w::Int
+    h::Int
+    fs::Float64
+    elev::Float64
+    φ0::Float64
+    great_circle::Bool
+end
+
+function DomePanel(o::OverlaySpec, res::Int)
+    d = o.dome
+    R = res / 2
+    δ = (π / 2) / R
+    fs = d.font_size > 0 ? max(1.0, round(deg2rad(d.font_size) / δ)) : overlay_font_px(o, res)
+    return DomePanel(R, δ, round(Int, deg2rad(d.width) / δ), round(Int, deg2rad(d.height) / δ), fs,
+                     deg2rad(d.elevation), deg2rad(d.azimuth), d.path == "great_circle")
+end
+
+"""
+Zenith angle (radians, π/2 on the rim) and azimuth (radians from the bottom of the master,
+positive towards its right) of pixel-corner point (u, v) of a dome master of radius `R` pixels.
+"""
+function dome_angles(u, v, R)
+    dx, dy = u - R, v - R
+    return hypot(dx, dy) / R * (π / 2), atan(dx, dy)
+end
+
+"""Pixel-corner point (u, v) of a dome master of radius `R` pixels at zenith angle θ and azimuth φ."""
+function dome_point(θ, φ, R)
+    r = θ / (π / 2) * R
+    s, c = sincos(φ)
+    return R + r * s, R + r * c
+end
+
+"""
+    wrap_sprite(s, θc, φc, δ, R; great_circle=false) -> Sprite
+
+Flat sprite `s` wrapped onto a dome master of radius `R` pixels with its centre at zenith angle
+`θc` and azimuth `φc` and `δ` radians on the dome per sprite pixel along and across its centre row
+(row index growing towards the rim, column index with the azimuth). By default the rows lie on
+circles of constant zenith angle and the columns on meridians. With `great_circle` the centre row
+lies on the great circle through the centre that touches the circle of constant zenith angle there,
+the other rows on circles parallel to it, the columns on great circles crossing it at right angles.
+Premultiplied bilinear sampling; pixels whose centres lie outside the circle stay empty.
+"""
+function wrap_sprite(s::Sprite, θc::Real, φc::Real, δ::Real, R::Real; great_circle::Bool=false)
+    src = s.rgba
+    w, h = size(src, 1), size(src, 2)
+    st, ct = sincos(θc); sp, cp = sincos(φc)
+    # unit vectors along (master right, master bottom, zenith): centre, along the row, towards the rim
+    C = (st * sp, st * cp, ct)
+    E = (cp, -sp, 0.0)
+    S = (ct * sp, ct * cp, -st)
+    dot3(a, b) = a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+    function to_dome(a, b)                                      # sprite pixel-corner point → (θ, φ)
+        great_circle || return θc + (b - h / 2) * δ, φc + (a - w / 2) * δ / st
+        sσ, cσ = sincos((a - w / 2) * δ); sτ, cτ = sincos((b - h / 2) * δ)
+        D = cτ .* (cσ .* C .+ sσ .* E) .+ sτ .* S
+        return acos(clamp(D[3], -1.0, 1.0)), atan(D[1], D[2])
+    end
+    function to_sprite(θ, φ)                                    # (θ, φ) → sprite pixel-corner point
+        great_circle || return w / 2 + rem2pi(φ - φc, RoundNearest) * st / δ, h / 2 + (θ - θc) / δ
+        sθ, cθ = sincos(θ); sφ, cφ = sincos(φ)
+        D = (sθ * sφ, sθ * cφ, cθ)
+        return w / 2 + atan(dot3(D, E), dot3(D, C)) / δ, h / 2 + asin(clamp(dot3(D, S), -1.0, 1.0)) / δ
+    end
+    edge = vcat([dome_point(to_dome(a, b)..., R) for a in range(0, w; length=513) for b in (0, h)],
+                [dome_point(to_dome(a, b)..., R) for a in (0, w) for b in range(0, h; length=65)])
+    n = round(Int, 2R)
+    i0 = clamp(floor(Int, minimum(first, edge)) - 2, 0, n); i1 = clamp(ceil(Int, maximum(first, edge)) + 2, 0, n)
+    j0 = clamp(floor(Int, minimum(last, edge)) - 2, 0, n); j1 = clamp(ceil(Int, maximum(last, edge)) + 2, 0, n)
+    cv = Canvas(i1 - i0, j1 - j0)
+    pm = cv.pm
+    tap(c, k, l) = (1 <= k <= w && 1 <= l <= h) ? Float32(src[k, l, c]) : 0.0f0
+    @inbounds for j in axes(pm, 2), i in axes(pm, 1)
+        t, f = dome_angles(i0 + i - 0.5, j0 + j - 0.5, R)
+        t <= π / 2 || continue
+        x, y = to_sprite(t, f) .+ 0.5                           # sprite index coordinates (pixel k centred at k)
+        (0 < x < w + 1 && 0 < y < h + 1) || continue
+        k, l = floor(Int, x), floor(Int, y)
+        wx, wy = Float32(x - k), Float32(y - l)
+        for c in 1:4
+            pm[i, j, c] = ((1 - wx) * (1 - wy) * tap(c, k, l) + wx * (1 - wy) * tap(c, k + 1, l) +
+                           (1 - wx) * wy * tap(c, k, l + 1) + wx * wy * tap(c, k + 1, l + 1)) / 255.0f0
+        end
+    end
+    return Sprite(cv, (i0, j0))
+end
+
+"""Sprite `s` of the flat panel `g` wrapped onto the dome master at its place in the panel."""
+function place_on_dome(s::Sprite, g::DomePanel)
+    w, h = size(s.rgba, 1), size(s.rgba, 2)
+    θc = π / 2 - g.elev - (g.h - (s.at[2] + h / 2)) * g.δ        # panel row of the sprite centre
+    θc - h / 2 * g.δ > 0 ||
+        throw(ArgumentError("overlay element reaches beyond the zenith of the dome: reduce the font size or output.overlay.dome.elevation"))
+    φc = g.φ0 + (s.at[1] + w / 2 - g.w / 2) * g.δ / sin(θc)      # arc length along the circle through it
+    w * g.δ / sin(θc) <= 2π ||
+        throw(ArgumentError("overlay element of $(round(rad2deg(w * g.δ); digits=1))° is longer than its circle on the dome " *
+                            "($(round(rad2deg(2π * sin(θc)); digits=1))°): reduce output.overlay.colorbar.length or the font size"))
+    return wrap_sprite(s, θc, φc, g.δ, g.R; g.great_circle)
+end
+
 # --------------------------------------------------------------------------------- time stamp
 
 """Whether a snapshot header is cosmological: Ω_m, h > 0 and time = 1/(1+z) ≤ 1."""
@@ -627,12 +744,16 @@ end
 
 Draw the overlay of `cfg.output.overlay` into the post-processed frame `img8` (`xres × yres × 3`):
 the colour bar over the species' final colour range (`ranges`, transformed units) and the time
-stamp of the frame's snapshot header `meta`. Box (cube-face) frames are left unchanged.
+stamp of the frame's snapshot header `meta`. On dome masters with `output.overlay.dome.curved`
+both are laid out in the dome panel and wrapped onto the dome. Box (cube-face) frames are left
+unchanged.
 """
 function draw_overlay!(img8::AbstractArray{UInt8,3}, cache::OverlayCache, cfg::Config,
                        ranges::Union{Nothing,Vector{SpeciesRanges}}, meta::Union{Nothing,SnapshotMeta})
     o = cfg.output.overlay
     (isnothing(o) || cfg.camera.box) && return img8
+    curved = cfg.camera.projection == "dome" && o.dome.curved
+    curved && return draw_dome_overlay!(img8, cache, cfg, ranges, meta)
     xres, yres = size(img8, 1), size(img8, 2)
     fs = overlay_font_px(o, yres)
     col = overlay_rgb(o)
@@ -671,6 +792,55 @@ function draw_overlay!(img8::AbstractArray{UInt8,3}, cache::OverlayCache, cfg::C
     return img8
 end
 
+"""
+    draw_dome_overlay!(img8, cache, cfg, ranges, meta) -> img8
+
+Curved overlay of a dome master (see `draw_overlay!`): colour bar and time stamp laid out in the
+flat panel of `output.overlay.dome` and wrapped onto the dome. Fewer sprites are cached than for
+flat frames: a wrapped sprite of a large master holds megabytes.
+"""
+function draw_dome_overlay!(img8::AbstractArray{UInt8,3}, cache::OverlayCache, cfg::Config,
+                            ranges::Union{Nothing,Vector{SpeciesRanges}}, meta::Union{Nothing,SnapshotMeta})
+    o = cfg.output.overlay
+    xres, yres = size(img8, 1), size(img8, 2)
+    xres == yres || throw(ArgumentError("the dome overlay needs a square master, got $xres × $yres"))
+    g = DomePanel(o, xres)
+    col = overlay_rgb(o)
+    flip = cfg.output.flip_y
+    bar_box = nothing                                       # panel box of the colour bar
+    cb = o.colorbar
+    if !isnothing(cb) && !isnothing(ranges)
+        t = colorbar_species(cfg)
+        sp = cfg.species[t]
+        r = ranges[t].color
+        lo, hi = Float64(r.min), Float64(r.max)
+        if isfinite(lo) && isfinite(hi) && hi >= lo
+            key = (:dome, g, col, cb.orientation, cb.position, cb.length, cb.thickness, cb.margin, cb.max_labels,
+                   cb.minor_ticks, sp.colorbar.label, sp.colorbar.scale, sp.colorbar.ticks isa String ? sp.colorbar.ticks : Tuple(sp.colorbar.ticks),
+                   sp.colormap, sp.colormap_reverse, sp.color.log, sp.color.asinh, round(lo; digits=4), round(hi; digits=4))
+            bar, bar_box = get!(cache.bars, key) do
+                length(cache.bars) >= 8 && empty!(cache.bars)
+                cache.built += 1
+                s, box = colorbar_sprite(g.w, g.h, g.fs, col, cb, sp, lo, hi)
+                (place_on_dome(s, g), box)
+            end
+            composite!(img8, bar; flip_y=flip)
+        end
+    end
+    tm = o.time
+    if !isnothing(tm) && !isnothing(meta)
+        text = stamp_text(tm, meta, cfg.input.units)
+        key = (:dome, text, g, col, tm.position, bar_box)
+        st = get!(cache.stamps, key) do
+            length(cache.stamps) >= 16 && empty!(cache.stamps)
+            cache.built += 1
+            place_on_dome(stamp_sprite(text, g.w, g.h, g.fs, col, tm.position; avoid=bar_box), g)
+        end
+        composite!(img8, st; flip_y=flip)
+    end
+    return img8
+end
+
 # Compile the overlay path into the package image (the first overlay of a session would otherwise
 # spend seconds compiling MathTeXEngine's layout); caches filled here are emptied again.
 @setup_workload begin
@@ -695,6 +865,9 @@ end
         bar, box = colorbar_sprite(320, 180, 12.0, (1.0f0, 1.0f0, 1.0f0), cbv, spl, 0.0, 3.0)
         composite!(img, bar; flip_y=true)
         composite!(img, stamp_sprite("\$z = 1.0\$", 320, 180, 12.0, (1.0f0, 1.0f0, 1.0f0), "top_right"; avoid=box))
+        g = DomePanel(OverlaySpec(), 256)
+        dimg = zeros(UInt8, 256, 256, 3)
+        composite!(dimg, place_on_dome(stamp_sprite("\$z = 1.0\$", g.w, g.h, 12.0, (1.0f0, 1.0f0, 1.0f0), "bottom"), g))
         empty!(GLYPH_CACHE); empty!(TEXT_CACHE)
     end
 end

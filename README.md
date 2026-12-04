@@ -126,9 +126,12 @@ table with render times and needs no external data.
   tick labels and legend in New Computer Modern (MathTeXEngine + FreeType, no LaTeX installation
   needed); and a time stamp (cosmic age from the snapshot's cosmology, simulation time, redshift
   or scale factor). The overlay is drawn into the written 8-bit frames only (not the raw image),
-  costs about 4 ms per new colour bar and 0.05 ms per frame once cached at 1080p, stays inside
-  the circle of dome masters and is skipped for box faces. The final colour ranges of every frame
-  are recorded in its `.toml` (`frame_info.color_range`).
+  costs about 4 ms per new colour bar and 0.05 ms per frame once cached at 1080p, and is skipped
+  for box faces. On dome masters it is laid out in a panel of given size in degrees along the
+  front rim and wrapped onto the dome (`[output.overlay.dome]`): the colour bar follows a great
+  circle, so it looks straight and parallel to the rim from the dome centre (`path = "elevation"`:
+  constant height above the rim), and text keeps its size and shape on the dome. The final colour
+  ranges of every frame are recorded in its `.toml` (`frame_info.color_range`).
 
   ```toml
   [[species]]

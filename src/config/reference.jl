@@ -5,6 +5,7 @@ const REFERENCE_TABLES = [("input", InputSpec), ("input.units", UnitsSpec), ("in
                           ("species.filter", HookSpec), ("species.colorbar", ColorbarLabelSpec), ("camera", CameraSpec),
                           ("render", RenderSpec), ("output", OutputSpec), ("output.overlay", OverlaySpec),
                           ("output.overlay.colorbar", ColorbarOverlaySpec), ("output.overlay.time", TimeOverlaySpec),
+                          ("output.overlay.dome", DomeOverlaySpec),
                           ("scenes", ScenesSpec), ("parallel", ParallelSpec),
                           ("diagnostics", DiagnosticsSpec)]
 

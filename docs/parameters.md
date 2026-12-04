@@ -181,7 +181,7 @@ Frames are written to `dir/<prefix>file<frame number>.<format>` with `frame_digi
 
 ## `output.overlay`
 
-Annotations drawn into the written frames after post-processing (not into the raw image): a colour bar (`[output.overlay.colorbar]`) and a time stamp (`[output.overlay.time]`), each present when its table is given. Text is LaTeX in New Computer Modern. `font_size` is a fraction of the frame height (or pixels if ≥ 1); `color` (a CSS colour name or `"#rrggbb"`) is used for text, bar frame and ticks. Box (cube-face) frames get no overlay; on dome masters everything is kept inside the circle.
+Annotations drawn into the written frames after post-processing (not into the raw image): a colour bar (`[output.overlay.colorbar]`) and a time stamp (`[output.overlay.time]`), each present when its table is given. Text is LaTeX in New Computer Modern. `font_size` is a fraction of the frame height (or pixels if ≥ 1); `color` (a CSS colour name or `"#rrggbb"`) is used for text, bar frame and ticks. Box (cube-face) frames get no overlay; on dome masters the overlay is wrapped onto the dome or fitted into the circle (`[output.overlay.dome]`).
 
 | key | type | default |
 |---|---|---|
@@ -189,10 +189,11 @@ Annotations drawn into the written frames after post-processing (not into the ra
 | `color` | String | "white" |
 | `colorbar` | ColorbarOverlaySpec (optional) | unset |
 | `time` | TimeOverlaySpec (optional) | unset |
+| `dome` | DomeOverlaySpec | table (defaults below) |
 
 ## `output.overlay.colorbar`
 
-Colour bar of one species (`species`: its name; empty: the first species with a colour map) over the species' final colour range. `orientation` is `"horizontal"` or `"vertical"`; `position` is an edge (`"top"`, `"bottom"` for horizontal bars, `"left"`, `"right"` for vertical bars; the bar is centred along it) or a corner (`"top_left"`, `"top_right"`, `"bottom_left"`, `"bottom_right"`). Tick labels face the nearest frame edge, the legend is on the other side (rotated for vertical bars). `length` is the bar length as a fraction of the frame width (horizontal) or height (vertical), `thickness` the bar thickness and `margin` the gap between the frame edges and the outermost element (for horizontal bars: the tick-label band), both in font sizes. Ticks: whole decades for `log` fields (`1, 2, 5 × 10ⁿ` below two decades, every k-th decade above `max_labels` decades), nice linear values otherwise; `minor_ticks` adds `m × 10ⁿ` (log) or subdivisions (linear). On dome masters the bar is shortened (edges) or moved inwards (corners) to stay inside the circle. Legend and explicit ticks: `species.colorbar`.
+Colour bar of one species (`species`: its name; empty: the first species with a colour map) over the species' final colour range. `orientation` is `"horizontal"` or `"vertical"`; `position` is an edge (`"top"`, `"bottom"` for horizontal bars, `"left"`, `"right"` for vertical bars; the bar is centred along it) or a corner (`"top_left"`, `"top_right"`, `"bottom_left"`, `"bottom_right"`). Tick labels face the nearest frame edge, the legend is on the other side (rotated for vertical bars). `length` is the bar length as a fraction of the frame width (horizontal) or height (vertical), `thickness` the bar thickness and `margin` the gap between the frame edges and the outermost element (for horizontal bars: the tick-label band), both in font sizes. Ticks: whole decades for `log` fields (`1, 2, 5 × 10ⁿ` below two decades, every k-th decade above `max_labels` decades), nice linear values otherwise; `minor_ticks` adds `m × 10ⁿ` (log) or subdivisions (linear). On dome masters positions and lengths refer to the panel of `output.overlay.dome` (or to the master, fitted into its circle). Legend and explicit ticks: `species.colorbar`.
 
 | key | type | default |
 |---|---|---|
@@ -217,6 +218,20 @@ Time stamp of the frame. `quantity`: `"age"` (cosmic age at the frame's redshift
 | `prefix` | String (optional) | unset |
 | `offset` | Float64 | 0.0 |
 | `position` | String | "bottom_left" |
+
+## `output.overlay.dome`
+
+Overlay layout on dome masters. With `curved = true` the colour bar and time stamp are laid out as on a flat frame inside a panel of `width × height` degrees on the dome (their positions, lengths and margins refer to the panel) and each element is wrapped onto the dome around its centre, keeping its size and shape there. `path = "great_circle"`: the centre row of each element follows the great circle through its centre along the circle of constant elevation there, the other rows run parallel to it; seen from the dome centre a horizontal colour bar is straight and parallel to the rim. `path = "elevation"`: element rows follow circles of constant elevation (concentric with the master), columns the radial lines of the master; the bar keeps a constant height above the rim and bows upwards towards its ends when seen from the dome centre. The panel's bottom edge lies `elevation` degrees above the rim, its centre at `azimuth` degrees from the bottom of the written master, positive towards its right. `font_size` is the font size of the curved layout in degrees on the dome (0: `output.overlay.font_size`). With `curved = false` the flat layout of the whole master (font size `output.overlay.font_size`) is shortened (edge positions) or moved inwards (corners) to stay inside the circle.
+
+| key | type | default |
+|---|---|---|
+| `curved` | Bool | true |
+| `path` | String | "great_circle" |
+| `font_size` | Float64 | 3.0 |
+| `width` | Float64 | 120.0 |
+| `height` | Float64 | 30.0 |
+| `elevation` | Float64 | 5.0 |
+| `azimuth` | Float64 | 0.0 |
 
 ## `scenes`
 

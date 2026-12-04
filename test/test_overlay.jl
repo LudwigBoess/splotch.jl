@@ -1,5 +1,6 @@
 # Frame overlay: tick layout, time stamps, exact compositing, placement inside the frame and the
-# dome circle, caching across frames, the colour ranges in the frame TOML, and validation.
+# dome circle, the curved dome layout, caching across frames, the colour ranges in the frame TOML,
+# and validation.
 
 """S2 configuration with an overlay (colour bar of the gas, time stamp) merged in."""
 function overlay_config(; colorbar=Dict{String,Any}(), time=Dict{String,Any}(), extra=Dict{String,Any}(), dir=mktempdir())
@@ -184,6 +185,92 @@ end
         end
     end
 
+    @testset "dome masters: wrap_sprite geometry" begin
+        res = 512
+        R, δ = res / 2, π / res                                  # 90° per master radius
+        row = splotch.Sprite(splotch.Canvas(cat((Float32[20 <= j <= 22 for i in 1:300, j in 1:41] for _ in 1:4)...; dims=3)), (0, 0))
+        for great_circle in (false, true), (θd, φd) in ((80.0, 0.0), (60.0, 135.0), (85.0, -170.0))
+            θc, φc = deg2rad(θd), deg2rad(φd)
+            s = splotch.wrap_sprite(row, θc, φc, δ, R; great_circle)
+            st, ct = sincos(θc); sp, cp = sincos(φc)
+            C, E, S = (st * sp, st * cp, ct), (cp, -sp, 0.0), (ct * sp, ct * cp, -st)
+            dot3(a, b) = a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+            off, along, w = Float64[], Float64[], Float64[]
+            for j in axes(s.rgba, 2), i in axes(s.rgba, 1)
+                a = s.rgba[i, j, 4]
+                a > 0 || continue
+                θ, φ = splotch.dome_angles(s.at[1] + i - 0.5, s.at[2] + j - 0.5, R)
+                D = (sin(θ) * sin(φ), sin(θ) * cos(φ), cos(θ))
+                # distance from the target curve and position along it, in master pixels
+                push!(off, (great_circle ? asin(dot3(D, S)) : θ - θc) / δ)
+                push!(along, (great_circle ? atan(dot3(D, E), dot3(D, C)) : rem2pi(φ - φc, RoundNearest) * st) / δ)
+                push!(w, a)
+            end
+            e = range(extrema(along)...; length=21)
+            dev = [abs(sum(w[m] .* off[m]) / sum(w[m])) for m in (e[k] .<= along .<= e[k+1] for k in 1:20)]
+            @test maximum(dev) < 0.05                                # the row lies on its circle / great circle
+            @test 300 <= maximum(along) - minimum(along) <= 302       # length kept (bilinear fringe ≤ 1 px per end)
+        end
+        # pixels beyond the rim stay empty
+        full = splotch.Sprite(splotch.Canvas(ones(Float32, 300, 41, 4)), (0, 0))
+        s = splotch.wrap_sprite(full, deg2rad(89.0), 0.0, δ, R)
+        @test all((s.at[1] + i - 0.5 - R)^2 + (s.at[2] + j - 0.5 - R)^2 <= R^2
+                  for i in axes(s.rgba, 1), j in axes(s.rgba, 2) if s.rgba[i, j, 4] > 0)
+        # font size in degrees on the dome; panel in master pixels (δ per pixel)
+        g = splotch.DomePanel(splotch.OverlaySpec(dome=splotch.DomeOverlaySpec(font_size=3.0)), res)
+        @test g.fs == round(3 * res / 180) && g.w == round(120 * res / 180) && g.h == round(30 * res / 180)
+        g0 = splotch.OverlaySpec(dome=splotch.DomeOverlaySpec(font_size=0.0))
+        @test splotch.DomePanel(g0, res).fs == splotch.overlay_font_px(g0, res)
+    end
+
+    @testset "dome masters: curved overlay" begin
+        res = 512
+        R = res / 2
+        cfgd(d) = first(overlay_config(; colorbar=Dict("position" => "bottom", "length" => 0.4), time=Dict("position" => "bottom_left"),
+                                       extra=Dict("camera" => Dict("projection" => "dome"),
+                                                  "output" => Dict("xres" => res, "yres" => res, "overlay" => Dict("dome" => d)))))
+        ranges = [splotch.SpeciesRanges(splotch.FieldRange(1.7f0, 7.5f0), splotch.FieldRange(), splotch.FieldRange(), splotch.FieldRange())
+                  for _ in 1:2]
+        meta = splotch.SnapshotMeta(1.0, 0.0, 1.0e3, 0.3, 0.7, 0.7)
+        pix(s) = Set((s.at[1] + i, s.at[2] + j) for i in axes(s.rgba, 1), j in axes(s.rgba, 2) if s.rgba[i, j, 4] > 0)
+        angles(s) = [splotch.dome_angles(s.at[1] + i - 0.5, s.at[2] + j - 0.5, R) for i in axes(s.rgba, 1), j in axes(s.rgba, 2)
+                     if s.rgba[i, j, 4] > 0]
+        for d in (Dict{String,Any}(), Dict("path" => "elevation"), Dict("font_size" => 4.0, "azimuth" => 60.0, "elevation" => 10.0),
+                  Dict("font_size" => 6.0))                     # the stamp moves above the bar
+            cfg = cfgd(d)
+            dome = cfg.output.overlay.dome
+            cache = splotch.OverlayCache()
+            img = splotch.draw_overlay!(zeros(UInt8, res, res, 3), cache, cfg, ranges, meta)
+            lit = [(i - 0.5, j - 0.5) for i in 1:res, j in 1:res if any(img[i, j, :] .> 0)]
+            @test length(lit) > 1000
+            @test all((u - R)^2 + (v - R)^2 <= R^2 for (u, v) in lit)
+            bar, stamp = only(values(cache.bars))[1], only(values(cache.stamps))
+            @test isempty(intersect(pix(bar), pix(stamp)))
+            # both above the panel's bottom edge; the bar centred on the panel azimuth, the stamp to its left
+            for s in (bar, stamp)
+                @test minimum(90 - rad2deg(first(a)) for a in angles(s)) >= dome.elevation - 0.2
+            end
+            φb = [rem2pi(last(a) - deg2rad(dome.azimuth), RoundNearest) for a in angles(bar)]
+            @test abs(rad2deg(sum(extrema(φb)) / 2)) < 3
+            φs = maximum(rem2pi(last(a) - deg2rad(dome.azimuth), RoundNearest) for a in angles(stamp))
+            θs = minimum(first(a) for a in angles(bar))                 # top of the bar's legend
+            @test φs < minimum(φb) || maximum(first(a) for a in angles(stamp)) < θs
+            # sprites are reused for the next frame
+            splotch.draw_overlay!(zeros(UInt8, res, res, 3), cache, cfg, ranges, meta)
+            @test cache.built == 2
+        end
+        # curved = false: the flat layout of the master, fitted into the circle
+        cfg = cfgd(Dict("curved" => false))
+        img = splotch.draw_overlay!(zeros(UInt8, res, res, 3), splotch.OverlayCache(), cfg, ranges, meta)
+        o = cfg.output.overlay
+        fs = splotch.overlay_font_px(o, res)
+        bar, box = splotch.colorbar_sprite(res, res, fs, (1.0f0, 1.0f0, 1.0f0), o.colorbar, cfg.species[1], 1.7f0, 7.5f0; dome=true)
+        st = splotch.stamp_sprite(splotch.stamp_text(o.time, meta, cfg.input.units), res, res, fs, (1.0f0, 1.0f0, 1.0f0), "bottom_left";
+                                  dome=true, avoid=box)
+        ref = splotch.composite!(splotch.composite!(zeros(UInt8, res, res, 3), bar; flip_y=cfg.output.flip_y), st; flip_y=cfg.output.flip_y)
+        @test img == ref
+    end
+
     @testset "overlay cached across frames; colour ranges in the frame TOML" begin
         dir = mktempdir()
         frames = [Dict("camera" => Dict("position" => [500.0 + 30k, 500.0, 1600.0])) for k in 0:3]
@@ -245,6 +332,13 @@ end
         bad(ov(Dict("time" => Dict("position" => "middle"))))
         bad(ov(Dict("color" => "not-a-colour")))
         bad(ov(Dict("font_size" => 0.0)))
+        bad(ov(Dict("dome" => Dict("path" => "geodesic"))))
+        bad(ov(Dict("dome" => Dict("font_size" => -1.0))))
+        bad(ov(Dict("dome" => Dict("width" => 0.0))))
+        bad(ov(Dict("dome" => Dict("height" => 0.0))))
+        bad(ov(Dict("dome" => Dict("elevation" => -1.0))))
+        bad(ov(Dict("dome" => Dict("elevation" => 70.0, "height" => 20.0))))                    # beyond the zenith
+        bad(ov(Dict("dome" => Dict("tilt" => 10.0))))
         bad(Dict("output" => Dict("unknown_overlay_key" => 1, "overlay" => Dict("size" => 3))))
         bad(Dict("species" => [Dict("colorbar" => Dict("ticks" => "some"))]))
         bad(Dict("species" => [Dict("colorbar" => Dict("ticks" => [-1.0, 10.0]))]))
