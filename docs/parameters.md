@@ -122,7 +122,7 @@ Legend of a species in the frame overlay's colour bar (`output.overlay.colorbar`
 
 ## `camera`
 
-Camera position, target and up vector (`sky`), horizontal field of view in degrees. `center` (default: `position`) shifts the projection centre (stereo). `projection` is `"perspective"`, `"orthographic"`, `"dome"` (fisheye) or `"panorama"` (equirectangular). Particles closer than `zmin` or farther than `zmax` along the view axis are dropped. `eye_separation` (degrees) renders a stereo pair, `box = true` the six 90° cube faces.
+Camera position, target and up vector (`sky`), horizontal field of view in degrees. `center` (default: `position`) shifts the projection centre (stereo). `projection` is `"perspective"`, `"orthographic"`, `"dome"` (fisheye) or `"panorama"` (equirectangular). Particles closer than `zmin` or farther than `zmax` along the view axis are dropped. `eye_separation` (degrees) renders a stereo pair, `box = true` the six 90° cube faces. Dome and panorama frames are rendered into cube faces of `cubemap_face_factor` × (output pixels per 90°) and resampled; on dome masters, particles with an angular radius 2r/d above `dome_exact_radius` degrees (r: splat radius, d: distance) are drawn directly onto the master with the splat profile evaluated at the exact impact parameter of each pixel's ray, so large splats near the camera show no cube-face seams (0: all particles through the cube faces).
 
 | key | type | default |
 |---|---|---|
@@ -138,6 +138,7 @@ Camera position, target and up vector (`sky`), horizontal field of view in degre
 | `box` | Bool | false |
 | `dome_fov` | Float64 | 180.0 |
 | `cubemap_face_factor` | Float64 | 1.25 |
+| `dome_exact_radius` | Float64 | 1.0 |
 
 ## `render`
 

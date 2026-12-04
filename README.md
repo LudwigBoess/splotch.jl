@@ -220,7 +220,13 @@ Changed:
 - **Dome and panorama** projections render a cube map with the perspective renderer and resample
   it; the face splats are ellipses (the perspective image of a sphere), so splat sizes are
   continuous across faces. Additive mode only, as in C++. Compared with the C++ `new_renderer` the
-  images have about 2 % more flux (the C++ angular kernel is truncated differently).
+  images have about 2 % more flux (the C++ angular kernel is truncated differently). Face splats
+  that straddle a seam between two cube faces carry extra flux that grows with their angular
+  size (about 1.4 % per degree of angular radius), so splats near the camera leave visible seams;
+  on dome masters the particles above `camera.dome_exact_radius` (default 1°) are therefore drawn
+  directly onto the master with the splat profile evaluated at the exact impact parameter of each
+  pixel's ray, which is seamless and, for scenes with many large splats, faster than the cube
+  faces. Panoramas still draw every particle through the cube faces.
 - **Multi-process rendering** uses Distributed.jl instead of MPI, with frame/data/hybrid modes;
   workers read their share of the snapshot directly (no rank-0 reading).
 - **Removed:** readers other than Gadget (use a custom reader), background images, the booster,

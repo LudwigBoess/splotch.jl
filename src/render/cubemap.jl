@@ -78,7 +78,9 @@ end
     render_cubemap!(state, cfg) -> device float image
 
 Render a dome or panorama frame (additive mode only): cube faces of resolution
-`face_factor · (output width per 90°)` with one pixel of margin, resampled bilinearly.
+`face_factor · (output width per 90°)` with one pixel of margin, resampled bilinearly. On dome
+masters the particles above `camera.dome_exact_radius` are drawn directly onto the master instead
+(`render_direct!`).
 """
 function render_cubemap!(state, cfg::Config)
     cfg.render.a_eq_e || throw(ArgumentError("dome and panorama projections need render.a_eq_e = true"))
@@ -98,10 +100,15 @@ function render_cubemap!(state, cfg::Config)
     skies = [d == zen || d == -zen ? y : zen for d in dirs]
     faces = KernelAbstractions.zeros(b, Float32, fres, fres, 3, length(dirs))
     rc = cfg.render
+    direct = dome && cfg.camera.dome_exact_radius > 0 && !isnothing(state.dev) && state.dev.n > 0
+    G = direct ? DomeDirectGeom(pos, x, y, zen, xres, deg2rad(cfg.camera.dome_exact_radius), rc.minrad_pix,
+                                cfg.input.periodic, state.meta.boxsize) : nothing
+    direct && @timeit state.timer "direct flags" direct_flags!(state.scratch, state.dev, G)
     for (k, (d, s)) in enumerate(zip(dirs, skies))
         g = frame_geometry(pos, pos + d, s, pos; xres=fres, yres=fres, fov=fov, perspective=true, zmin=cfg.camera.zmin,
                            zmax=cfg.camera.zmax, minrad=minrad_face, periodic=cfg.input.periodic,
-                           boxsize=state.meta.boxsize, tile=tile_size(rc, fres, fres), rcorr_power=2, aniso=true)
+                           boxsize=state.meta.boxsize, tile=tile_size(rc, fres, fres), rcorr_power=2, aniso=true,
+                           skipflag=direct)
         img = render_image!(state.scratch, state.dev, g, rc; timer=state.timer)
         copyto!(view(faces, :, :, :, k), img)
     end
@@ -127,6 +134,7 @@ function render_cubemap!(state, cfg::Config)
         resample_cubemap_kernel!(b, (16, 16))(out, faces, dface, dfx, dfy, Int32(fres); ndrange=(xres, yres_))
         KernelAbstractions.synchronize(b)
     end
+    direct && render_direct!(out, s, state.dev, G, rc; timer=state.timer)
     copyto!(s.img, out)
     return s.img
 end

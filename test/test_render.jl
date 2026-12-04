@@ -141,6 +141,83 @@ end
         @test fl[3] ≈ fl[1] rtol = 0.02
     end
 
+    @testset "dome: large splats drawn directly onto the master (camera.dome_exact_radius)" begin
+        parts = Ref{Any}(nothing)
+        splotch.register_functions!(Dict("dome_direct_reader" => ctx -> parts[]))
+        # camera at the origin, zenith +y, sky +z: camera basis x = +z, y = +x
+        world(θ, φ) = (sind(θ) * sind(φ), cosd(θ), sind(θ) * cosd(φ))
+        function dome_lum(pos, hsml, radius; res=512, renderer="threads")
+            parts[] = (pos=Float32.(pos), hsml=Float32.(hsml), color=ones(Float32, length(hsml)), intensity=ones(Float32, length(hsml)))
+            raw = Dict{String,Any}(
+                "input" => Dict("format" => "custom", "reader" => "dome_direct_reader", "files" => ["p"], "boxsize" => 1.0e6),
+                "species" => [Dict("colormap" => "WhiteWhite", "color" => Dict("min" => 0.0, "max" => 1.0),
+                                   "intensity" => Dict("min" => 0.0, "max" => 1.0))],
+                "camera" => Dict("position" => [0.0, 0.0, 0.0], "lookat" => [0.0, 1.0, 0.0], "sky" => [0.0, 0.0, 1.0],
+                                 "projection" => "dome", "dome_exact_radius" => radius),
+                "render" => Dict("cpu_renderer" => renderer),
+                "output" => Dict("file" => "t", "xres" => res, "yres" => res))
+            cfg = splotch.config_from_dict(raw)
+            img, st = float_image(cfg)
+            return img[:, :, 1], st
+        end
+        single(θ, φ, ρ) = (reshape(collect(500.0 .* world(θ, φ)), 3, 1), [500.0 * deg2rad(ρ) / 2])
+        # solid-angle flux Σ L sin θ/θ (equidistant master) and centroid
+        function oflux(L)
+            res = size(L, 1)
+            f = 0.0
+            for j in 1:res, i in 1:res
+                θ = hypot(i - 0.5 - res / 2, j - 0.5 - res / 2) / (res / 2) * π / 2
+                θ <= π / 2 && (f += L[i, j] * (θ > 0 ? sin(θ) / θ : 1.0))
+            end
+            return f
+        end
+        centroid(L) = (sum(L[i, j] * i for i in axes(L, 1), j in axes(L, 2)), sum(L[i, j] * j for i in axes(L, 1), j in axes(L, 2))) ./ sum(L)
+        # the direct pass gives a particle of fixed angular size the same flux in every direction,
+        # also on the face diagonals (where the cube faces give a few per cent more)
+        ρ = 3.0
+        F0 = oflux(first(dome_lum(single(0.0, 0.0, ρ)..., 1.0)))
+        for (θ, φ) in ((60.0, 45.0), (60.0, 0.0), (80.0, 135.0))
+            @test oflux(first(dome_lum(single(θ, φ, ρ)..., 1.0))) ≈ F0 rtol = 0.01
+        end
+        # continuous with the cube faces away from their seams: flux and centroid
+        for (θ, φ) in ((30.0, 20.0), (60.0, 0.0))
+            Lf, Ld = first(dome_lum(single(θ, φ, ρ)..., 10.0)), first(dome_lum(single(θ, φ, ρ)..., 1.0))
+            @test oflux(Ld) ≈ oflux(Lf) rtol = 0.01
+            @test all(abs.(centroid(Ld) .- centroid(Lf)) .< 0.2)
+        end
+        # large splats on a sphere around the camera: no brightness step across the face seams
+        rng = StableRNG(2)
+        n = 60
+        pos = zeros(3, n)
+        for i in 1:n
+            v = randn(rng, 3); pos[:, i] .= 500.0 .* v ./ sqrt(sum(abs2, v))
+        end
+        L, st = dome_lum(pos, fill(500.0 * sind(20.0), n), 1.0)
+        function step(L, ψ)
+            res = size(L, 1); R = res / 2; u = (cosd(ψ), sind(ψ)); nr = (-u[2], u[1])
+            sp = sm = 0.0
+            for r in range(60 / 90 * R, 88 / 90 * R; step=0.5), k in 1:3, sg in (1, -1)
+                v = L[clamp(round(Int, R + r * u[1] + sg * k * nr[1] + 0.5), 1, res), clamp(round(Int, R + r * u[2] + sg * k * nr[2] + 0.5), 1, res)]
+                sg > 0 ? (sp += v) : (sm += v)
+            end
+            return abs(2 * (sp - sm) / (sp + sm))
+        end
+        seams = [step(L, ψ) for ψ in (45, 135, 225, 315)]
+        ctrl = [step(L, ψ + δ) for ψ in (45, 135, 225, 315) for δ in (-10, 10)]
+        @test sum(seams) / 4 < 2 * sum(ctrl) / 8
+        @test !isnothing(st.scratch.skip)
+        # threaded CPU renderer and KernelAbstractions renderer agree
+        Lk, _ = dome_lum(pos, fill(500.0 * sind(20.0), n), 1.0; renderer="kernels")
+        @test maximum(abs.(Lk .- L)) <= 1.0e-5 * maximum(L)
+        # dome_exact_radius = 0: every particle through the cube faces
+        _, st0 = dome_lum(pos, fill(500.0 * sind(20.0), n), 0.0)
+        @test isnothing(st0.scratch.skip)
+        @test_throws ArgumentError splotch.config_from_dict(Dict{String,Any}(
+            "input" => Dict("format" => "none"), "camera" => Dict("lookat" => [0.0, 1.0, 0.0], "projection" => "dome",
+                                                                  "dome_exact_radius" => -1.0),
+            "output" => Dict("file" => "t", "xres" => 64, "yres" => 64)))
+    end
+
     @testset "full frame to file" begin
         cfg, raw = s2_config(SNAPS.s2)
         dir = mktempdir()

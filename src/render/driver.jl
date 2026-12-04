@@ -104,9 +104,12 @@ mutable struct RenderScratch
     img::Any; img8::Any; bar::Any
     cubemap_key::Any; cubemap_map::Any
     cpubins::Any
+    skip::Any                   # UInt8 per particle: drawn directly on the dome master, not on the cube faces
+    direct::Any                 # per-particle arrays of the direct dome pass (see `DirectArrays`)
 end
 RenderScratch(backend) = RenderScratch(backend, 0, ntuple(_ -> nothing, 16)..., 0, nothing, nothing, nothing,
-                                       0, nothing, nothing, nothing, nothing, nothing, nothing, nothing, nothing)
+                                       0, nothing, nothing, nothing, nothing, nothing, nothing, nothing, nothing,
+                                       nothing, nothing)
 
 function ensure_particles!(s::RenderScratch, n::Int, indep::Bool, aniso::Bool=false)
     b = s.backend
@@ -184,8 +187,9 @@ function project!(s::RenderScratch, d::DeviceParticles, g::FrameGeom, rcfg::Rend
     b = s.backend
     ensure_particles!(s, d.n, d.indep, g.aniso)
     sortmode = Int32(SORT_MODES[rcfg.sort])
+    skip = g.skipflag ? s.skip : s.ca                   # unused without skip flags
     project_kernel!(b, 256)(s.px, s.py, s.rad, s.er, s.eg, s.eb, s.ar, s.ag, s.ab, s.key, s.ntile, s.ca, s.ux, s.uy,
-                            d.x, d.y, d.z, d.r, d.er, d.eg, d.eb, d.ar, d.ag, d.ab, d.abias,
+                            d.x, d.y, d.z, d.r, d.er, d.eg, d.eb, d.ar, d.ag, d.ab, d.abias, skip,
                             g, sortmode, d.indep, Float32(rcfg.gray_absorption); ndrange=d.n)
     return nothing
 end

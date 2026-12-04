@@ -137,7 +137,12 @@ Camera position, target and up vector (`sky`), horizontal field of view in degre
 (default: `position`) shifts the projection centre (stereo). `projection` is `"perspective"`,
 `"orthographic"`, `"dome"` (fisheye) or `"panorama"` (equirectangular). Particles closer than
 `zmin` or farther than `zmax` along the view axis are dropped. `eye_separation` (degrees) renders
-a stereo pair, `box = true` the six 90° cube faces.
+a stereo pair, `box = true` the six 90° cube faces. Dome and panorama frames are rendered into
+cube faces of `cubemap_face_factor` × (output pixels per 90°) and resampled; on dome masters,
+particles with an angular radius 2r/d above `dome_exact_radius` degrees (r: splat radius, d:
+distance) are drawn directly onto the master with the splat profile evaluated at the exact impact
+parameter of each pixel's ray, so large splats near the camera show no cube-face seams (0: all
+particles through the cube faces).
 """
 @option struct CameraSpec
     position::Vector{Float64} = [0.0, 0.0, 0.0]
@@ -152,6 +157,7 @@ a stereo pair, `box = true` the six 90° cube faces.
     box::Bool = false
     dome_fov::Float64 = 180.0
     cubemap_face_factor::Float64 = 1.25
+    dome_exact_radius::Float64 = 1.0
 end
 
 """
@@ -412,6 +418,7 @@ function validate(c::Config)
     c.camera.projection in PROJECTIONS || push!(errs, "camera.projection = \"$(c.camera.projection)\" is not one of $(join(PROJECTIONS, ", "))")
     0 < c.camera.fov < 180 || c.camera.projection in ("dome", "panorama") || push!(errs, "camera.fov must be in (0, 180)")
     c.camera.box && c.camera.eye_separation != 0 && push!(errs, "camera.box and camera.eye_separation cannot be combined")
+    c.camera.dome_exact_radius >= 0 || push!(errs, "camera.dome_exact_radius must be ≥ 0 (degrees)")
     c.render.backend in BACKENDS || push!(errs, "render.backend = \"$(c.render.backend)\" is not one of $(join(BACKENDS, ", "))")
     haskey(SORT_MODES, c.render.sort) || push!(errs, "render.sort = \"$(c.render.sort)\" is not one of $(join(keys(SORT_MODES), ", "))")
     c.render.tile_size in (0, 8, 16, 32, 64) || push!(errs, "render.tile_size must be 0 (automatic), 8, 16, 32 or 64")

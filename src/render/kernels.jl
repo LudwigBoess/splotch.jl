@@ -29,6 +29,7 @@ struct FrameGeom
     nty::Int32
     rcorr_power::Int32          # emission × (r/r_min-corrected)^power: 1 classic, 2 angular renderers
     aniso::Bool                 # elliptical splats (radial semi-axis r/cos α) for cube-map faces
+    skipflag::Bool              # particles with a non-zero skip flag are not drawn (drawn directly on dome masters)
 end
 
 @inline function split32(v::Float64)
@@ -46,7 +47,7 @@ Camera frame of C++ Splotch: `ẑ = normalize(center − lookat)`, `x̂ = normal
 function frame_geometry(campos, lookat, sky, center; xres::Integer, yres::Integer, fov::Real,
                         perspective::Bool=true, zmin::Real=0.0, zmax::Real=1e23, minrad::Real=1.0,
                         periodic::Bool=true, boxsize::Real=0.0, tile::Integer=16, rcorr_power::Integer=1,
-                        aniso::Bool=false)
+                        aniso::Bool=false, skipflag::Bool=false)
     campos = SVector{3,Float64}(campos); lookat = SVector{3,Float64}(lookat)
     sky = SVector{3,Float64}(sky); center = SVector{3,Float64}(center)
     zax = normalize(center - lookat)
@@ -68,7 +69,7 @@ function frame_geometry(campos, lookat, sky, center; xres::Integer, yres::Intege
                      lh[1][1], lh[2][1], lh[3][1], lh[1][2], lh[2][2], lh[3][2],
                      cl[1], cl[2], cl[3], periodic && boxsize > 0, boxsize, res2, 0.5 * (yres - xres),
                      -xfac * tcpos[1], -xfac * tcpos[2], xfac, fovfct, max(0.0, zmin), zmax, minrad,
-                     Int32(tile), Int32(ntx), Int32(nty), Int32(rcorr_power), aniso)
+                     Int32(tile), Int32(ntx), Int32(nty), Int32(rcorr_power), aniso, skipflag)
 end
 
 @inline function wrap1(d::Float32, box::Float32, half::Float32)
@@ -78,15 +79,16 @@ end
 end
 
 """
-Project particles: periodic wrap around `lookat`, camera transform, z cuts, perspective or
-orthographic mapping, minimum radius correction and view factor on emission/absorption. Writes
+Project particles: periodic wrap around `lookat`, camera transform, z cuts (and the skip flags
+with `g.skipflag`), perspective or orthographic mapping, minimum radius correction and view factor
+on emission/absorption. Writes
 pixel position, splat radius, view-scaled colours, the sort key and the number of covered tiles
 (0 for particles that are cut or miss the image).
 """
 @kernel function project_kernel!(px, py, rad, oer, oeg, oeb, oar, oag, oab, key, ntile, ca, ux, uy,
                                  @Const(x), @Const(y), @Const(z), @Const(r),
                                  @Const(er), @Const(eg), @Const(eb),
-                                 @Const(ar), @Const(ag), @Const(ab), @Const(abias),
+                                 @Const(ar), @Const(ag), @Const(ab), @Const(abias), @Const(skip),
                                  g::FrameGeom, sortmode::Int32, indep::Bool, gray::Float32)
     i = @index(Global)
     @inbounds begin
@@ -103,6 +105,7 @@ pixel position, splat radius, view-scaled colours, the sort key and the number o
         zc = g.r31 * vx + g.r32 * vy + g.r33 * vz
         rw = r[i]
         active = (-zc > g.zmin) & (-zc < g.zmax) & (rw > 0.0f0)
+        g.skipflag && (active &= skip[i] == 0x00)
         xfac2 = g.perspective ? -g.res2 / (g.fovfct * zc) : g.xfac
         ppx = g.perspective ? g.res2 + g.xshift + xc * xfac2 : g.res2 + xc * xfac2
         ppy = g.perspective ? g.res2 + g.yshift + g.ycorr + yc * xfac2 : g.res2 + g.ycorr + yc * xfac2
