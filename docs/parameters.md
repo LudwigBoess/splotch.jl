@@ -248,7 +248,9 @@ Frame list: a legacy Splotch scene table (`file`, header line names the paramete
 
 ## `parallel`
 
-`manager`: `"none"` (single process), `"local"` (`workers` local processes), `"elastic"` (workers started externally, e.g. by `mpiexec`, connect back) or `"ssh"` (machine file `$PBS_NODEFILE`). `mode`: `"frame"` (each worker renders whole frames), `"data"` (particles split over workers, images summed; additive mode only), `"hybrid"` (groups of `group_size` workers) or `"auto"` (frame mode if a frame's particles fit into `device_memory_fraction` of one device). `threads` is the number of Julia threads per worker, `workers_per_node` the processes per host (`ssh`, `elastic`), `launcher` replaces the default `mpiexec -n <workers> --ppn <workers_per_node> --cpu-bind depth -d <threads>` command of the elastic manager (the Julia command is appended).
+`manager`: `"none"` (single process), `"local"` (`workers` local processes), `"elastic"` (workers started externally, e.g. by `mpiexec`, connect back) or `"ssh"` (machine file `$PBS_NODEFILE`). `mode`: `"frame"` (each worker renders whole frames), `"data"` (particles split over workers, images summed; additive mode only), `"hybrid"` (groups of `group_size` workers) or `"auto"`: frame mode if a frame's particles fit into the memory budget of one worker, else hybrid mode with the smallest groups that hold them, else data mode over all workers. `threads` is the number of Julia threads per worker, `workers_per_node` the processes per host (`ssh`, `elastic`), `launcher` replaces the default `mpiexec -n <workers> --ppn <workers_per_node> --cpu-bind depth -d <threads>` command of the elastic manager (the Julia command is appended).
+
+Memory budgets per process: `device_memory_fraction` of the device memory (`device_memory` GiB, 0: the device's total memory; not used by the CPU backend) and `host_memory_fraction` of the host memory (`memory` GiB, 0: the memory available when rendering starts, shared equally by the splotch processes on the host). Particle counts are taken from the snapshot headers (before filters) of the first frame. `chunking`: `"auto"` reads and renders a process's share of the particles in chunks when it does not fit into these budgets, `"always"` always does, `"never"` never does. Chunked rendering (additive mode, Gadget input without time interpolation) sums the chunks' images of a batch of frames in host memory and writes the frames after the last chunk; frames with identical particle data (same input and species settings) share a batch. Every batch reads the share again, unless it was read as a single chunk, which then stays loaded. Without `min` and `max` for every colour and intensity field, one more pass over the data finds the ranges first. `chunk_particles` (particles per chunk after filters) and `batch_frames` (frames per batch) override the sizes derived from the budgets (0: derived).
 
 | key | type | default |
 |---|---|---|
@@ -263,6 +265,12 @@ Frame list: a legacy Splotch scene table (`file`, header line names the paramete
 | `workers_per_node` | Int64 | 12 |
 | `launcher` | String | "" |
 | `connect_timeout` | Float64 | 600.0 |
+| `memory` | Float64 | 0.0 |
+| `host_memory_fraction` | Float64 | 0.6 |
+| `device_memory` | Float64 | 0.0 |
+| `chunking` | String | "auto" |
+| `chunk_particles` | Int64 | 0 |
+| `batch_frames` | Int64 | 0 |
 
 ## `diagnostics`
 

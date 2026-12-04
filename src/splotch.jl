@@ -60,6 +60,8 @@ include("render/cubemap.jl")
 include("render/overlay.jl")
 include("driver.jl")
 include("parallel/comm.jl")
+include("parallel/memory.jl")
 include("parallel/workers.jl")
+include("parallel/chunked.jl")
 
 end

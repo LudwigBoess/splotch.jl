@@ -98,7 +98,14 @@ function render_cubemap!(state, cfg::Config)
     minrad_face = cfg.render.minrad_pix * (π / (2 * xres)) * fres / (2 * fovfct)
     dirs = dome ? [zen, x, -x, y, -y] : [zen, -zen, x, -x, y, -y]
     skies = [d == zen || d == -zen ? y : zen for d in dirs]
-    faces = KernelAbstractions.zeros(b, Float32, fres, fres, 3, length(dirs))
+    # cube faces (every face is overwritten below) and the resampled image, reused across frames
+    cb = state.scratch.cubebuf
+    if isnothing(cb) || size(cb[1]) != (fres, fres, 3, length(dirs)) || size(cb[2]) != (xres, yres_, 3)
+        state.scratch.cubebuf = nothing
+        cb = (KernelAbstractions.allocate(b, Float32, fres, fres, 3, length(dirs)), KernelAbstractions.allocate(b, Float32, xres, yres_, 3))
+        state.scratch.cubebuf = cb
+    end
+    faces, out = cb
     rc = cfg.render
     direct = dome && cfg.camera.dome_exact_radius > 0 && !isnothing(state.dev) && state.dev.n > 0
     G = direct ? DomeDirectGeom(pos, x, y, zen, xres, deg2rad(cfg.camera.dome_exact_radius), rc.minrad_pix,
@@ -128,7 +135,6 @@ function render_cubemap!(state, cfg::Config)
     end
     s = state.scratch
     ensure_image!(s, xres, yres_, isnothing(s.bar) ? 0 : size(s.bar, 2))
-    out = KernelAbstractions.allocate(b, Float32, xres, yres_, 3)
     @timeit state.timer "resample" begin
         dface, dfx, dfy = s.cubemap_map
         resample_cubemap_kernel!(b, (16, 16))(out, faces, dface, dfx, dfy, Int32(fres); ndrange=(xres, yres_))

@@ -9,6 +9,7 @@ mutable struct WorkerState
     outbox::Any             # buckets for the ID exchange
     himg::Any               # host float image of the last frame
     stop_mtime::Float64
+    chunk::Any              # `ChunkState` of chunked rendering
 end
 
 const WORKER_STATE = Ref{Any}(nothing)
@@ -34,6 +35,11 @@ function worker_init!(backend::String, local_index::Int, user_functions::String,
 end
 
 function _worker_init!(backend, local_index, user_functions, stop_mtime)
+    # a worker reused for another render frees the buffers of the previous one first
+    if !isnothing(WORKER_STATE[])
+        WORKER_STATE[] = nothing
+        GC.gc(true)
+    end
     if backend != "cpu"
         nd = device_count(Val(Symbol(backend)))
         lr = something(launcher_local_rank(), local_index)
@@ -41,7 +47,7 @@ function _worker_init!(backend, local_index, user_functions, stop_mtime)
     end
     load_user_functions(user_functions)
     b = get_backend(backend)
-    WORKER_STATE[] = WorkerState(RenderState(b; io=nothing), backend, nothing, nothing, nothing, nothing, stop_mtime)
+    WORKER_STATE[] = WorkerState(RenderState(b; io=nothing), backend, nothing, nothing, nothing, nothing, stop_mtime, ChunkState())
     return (gethostname(), device_name(b))
 end
 
@@ -221,14 +227,68 @@ function frame_chunks(frames::Vector{Frame}, nunits::Int)
     return chunks
 end
 
-"""Estimated device memory (bytes) of one frame's data: particles plus a pair budget."""
-function estimate_device_bytes(cfg::Config)
-    cfg.input.format == "gadget" || return 0
-    s1, _, _ = snapshot_numbers(cfg.input)
-    files = snapshot_files(snapshot_name(cfg.input.snapshot, s1))
-    n = sum(Int(f.header.npart[s.ptype+1]) for f in files for s in cfg.species; init=0)
-    nsnap = cfg.input.interpolation.mode > 0 ? 2 : 1
-    return n * (72 + 24 * nsnap) + 8 * min(cfg.render.max_pairs, 8n)
+"""
+    parallel_layout(cfg, frames, pids, hosts, backend_name; io) -> (mode, groups, chunked, nlocal)
+
+Groups of workers and their loading strategy. `nlocal[i]` is the number of workers on the host
+of `pids[i]`. The particles of the first frame (header counts) and the smallest resident
+capacity of the workers (`resident_capacity` of their memory budgets) give the number of workers
+`g` that hold a frame together. `parallel.mode = "auto"` chooses frame mode for `g = 1`, hybrid
+mode with ⌊P/g⌋ equal groups (sizes differ by at most one) for `g ≤ P` workers, and data mode
+otherwise. A group renders in chunks (`chunked[k]`) if `parallel.chunking = "always"`, or
+`"auto"` and its members' shares exceed their capacity.
+"""
+function parallel_layout(cfg::Config, frames::Vector{Frame}, pids::Vector{Int}, hosts::Vector{String}, backend_name::String;
+                         io=stdout)
+    p = cfg.parallel
+    P = length(pids)
+    nlocal = [count(==(h), hosts) for h in hosts]
+    fcfg = frames[1].cfg
+    n, cap = 0, typemax(Int)
+    if fcfg.input.format == "gadget"
+        n = frame_particles(fcfg)
+        m = MemoryModel(fcfg, backend_name == "cpu")
+        budgets = asyncmap((q, nl) -> remotecall_fetch(worker_budgets, q, p, nl), pids, nlocal)
+        cap = minimum(resident_capacity(m, b...) for b in budgets)
+    end
+    need = cap > 0 ? cld(n, cap) : P + 1
+    mode = p.mode
+    groups = if mode == "auto"
+        g = max(need, 1)
+        if g <= 1
+            mode = "frame"
+        elseif g <= P
+            mode = "hybrid"
+        else
+            mode = "data"
+        end
+        ng = mode == "frame" ? P : mode == "data" ? 1 : P ÷ g
+        [pids[1+((k-1)*P)÷ng:(k*P)÷ng] for k in 1:ng]
+    else
+        g = mode == "frame" ? 1 : mode == "data" ? P : p.group_size
+        [pids[i:min(i + g - 1, end)] for i in 1:g:P]
+    end
+    why = chunk_support(frames)
+    chunked = map(groups) do grp
+        p.chunking == "always" && return true
+        (p.chunking == "never" || !isnothing(why)) && return false
+        return cld(n, length(grp)) > cap
+    end
+    if p.chunking == "always" && !isnothing(why)
+        throw(ArgumentError("parallel.chunking = \"always\" is not possible with $why"))
+    end
+    if p.chunking == "auto" && !isnothing(why) && any(grp -> cld(n, length(grp)) > cap, groups)
+        @warn "the $n particles of a frame exceed the memory budgets of the worker groups ($cap particles per worker), " *
+              "but cannot be rendered in chunks: $why"
+    end
+    if !isnothing(io)
+        sizes = unique(length.(groups))
+        println(io, "splotch: $n particles per frame (headers), ≤ $(cap == typemax(Int) ? "∞" : cap) per worker without chunking; ",
+                p.mode == "auto" ? "parallel.mode = auto -> $mode, " : "$mode mode, ",
+                "$(length(groups)) group(s) of $(join(sizes, "/")) worker(s)",
+                any(chunked) ? ", chunked rendering in $(count(chunked)) group(s)" : "")
+    end
+    return mode, groups, chunked, nlocal
 end
 
 """Hosts of the workers and each worker's index among the workers on its host."""
@@ -344,20 +404,12 @@ function _render_distributed(cfg::Config, raw::AbstractDict, pids::Vector{Int}; 
     isnothing(io) || println(io, "splotch: workers ready in $(round(time() - t0; digits=1)) s (package load $(round(tl; digits=1)) s); ",
                              "devices: ", join(unique(last.(info)), ", "))
     frames = plan_frames(cfg, raw)
-    # mode and groups
-    mode = cfg.parallel.mode
-    if mode == "auto"
-        need = estimate_device_bytes(cfg)
-        mem = minimum(remotecall_fetch(() -> device_memory(WORKER_STATE[].rs.backend), q) for q in pids)
-        mode = need <= cfg.parallel.device_memory_fraction * mem ? "frame" : "data"
-        isnothing(io) || println(io, "splotch: parallel.mode = auto -> $mode (estimated $(round(need / 2^30; digits=2)) GiB per device)")
-    end
-    g = mode == "frame" ? 1 : mode == "data" ? length(pids) : cfg.parallel.group_size
-    groups = [pids[i:min(i + g - 1, end)] for i in 1:g:length(pids)]
-    # frozen first-frame ranges, computed once from the first frame on one worker
+    mode, groups, chunked, nlocal = parallel_layout(cfg, frames, pids, hosts, cfg.render.backend; io)
+    # frozen first-frame ranges, computed once from the first frame on one worker (chunked groups
+    # freeze them in their range pass)
     frozen = Dict{Tuple{Int,Symbol},FieldRange}()
     if any(s -> any(f -> !isnothing(f) && f.range == "first_frame", (s.color, s.intensity, s.absorption)), cfg.species)
-        if g == 1
+        if all(==(1), length.(groups)) && !any(chunked)
             data = remotecall_fetch(worker_data_ranges, pids[1], frames[1].cfg)
             st = RangeState(); final_ranges(data, frames[1].cfg, st); frozen = st.frozen
         end
@@ -367,16 +419,20 @@ function _render_distributed(cfg::Config, raw::AbstractDict, pids::Vector{Int}; 
     foreach(c -> put!(queue, c), chunks); close(queue)
     written = String[]
     lk = ReentrantLock()
-    @sync for grp in groups
+    stopped() = isfile(stopfile) && mtime(stopfile) > stop_mtime
+    @sync for (k, grp) in enumerate(groups)
         Threads.@spawn for chunk in queue
-            out = if length(grp) == 1
+            out = if chunked[k]
+                stopped() ? String[] :
+                render_chunked(DistributedComm(grp), chunk, io; nlocal=[nlocal[findfirst(==(q), pids)] for q in grp], stop=stopped)
+            elseif length(grp) == 1
                 remotecall_fetch(worker_render_frames, grp[1], chunk, frozen)
             else
                 render_group_frames(DistributedComm(grp), chunk, io)
             end
             lock(lk) do
                 append!(written, out)
-                isnothing(io) || foreach(x -> println(io, "  -> ", x), length(grp) == 1 ? out : String[])
+                isnothing(io) || foreach(x -> println(io, "  -> ", x), length(grp) == 1 && !chunked[k] ? out : String[])
             end
         end
     end

@@ -106,10 +106,11 @@ mutable struct RenderScratch
     cpubins::Any
     skip::Any                   # UInt8 per particle: drawn directly on the dome master, not on the cube faces
     direct::Any                 # per-particle arrays of the direct dome pass (see `DirectArrays`)
+    cubebuf::Any                # cube faces and resampled image of dome and panorama frames, reused across frames
 end
 RenderScratch(backend) = RenderScratch(backend, 0, ntuple(_ -> nothing, 16)..., 0, nothing, nothing, nothing,
                                        0, nothing, nothing, nothing, nothing, nothing, nothing, nothing, nothing,
-                                       nothing, nothing)
+                                       nothing, nothing, nothing)
 
 function ensure_particles!(s::RenderScratch, n::Int, indep::Bool, aniso::Bool=false)
     b = s.backend

@@ -188,8 +188,10 @@ end
 Render the particles of `cfg` (loaded through the cache) into the linear float image: the optical
 depth `Σ att·e` in additive mode, the composited colour otherwise.
 """
-function render_float!(state::RenderState, cfg::Config)
-    n = ensure_data!(state, cfg)
+render_float!(state::RenderState, cfg::Config) = render_loaded!(state, cfg, ensure_data!(state, cfg))
+
+"""Render the `n` particles loaded in `state` (render input on the device) with the view of `cfg`."""
+function render_loaded!(state::RenderState, cfg::Config, n::Int)
     if n == 0                                    # no particles (e.g. format = "none"): empty image
         s = state.scratch
         ensure_image!(s, cfg.output.xres, yres(cfg.output), isnothing(s.bar) ? 0 : size(s.bar, 2))
@@ -338,15 +340,20 @@ function render(cfg::Config, raw::AbstractDict; functions::AbstractDict=Dict{Str
     stopfile = joinpath(pwd(), "stop")
     stop_mtime = isfile(stopfile) ? mtime(stopfile) : -Inf
     written = String[]
-    for (i, f) in enumerate(frames)
-        t0 = time()
-        f.cfg.parallel.prefetch && f.cfg.input.format != "none" && prefetch_next!(state, frames, i)
-        p = render_frame!(state, f)
-        push!(written, p)
-        isnothing(io) || println(io, "  frame $(f.number) -> $p ($(round(time() - t0; digits=2)) s)")
-        if isfile(stopfile) && mtime(stopfile) > stop_mtime
-            isnothing(io) || println(io, "stop file found, stopping")
-            break
+    if local_chunking(frames, backend, io)
+        append!(written, render_chunked(LocalGroup(local_worker_state(state, cfg.render.backend, stop_mtime)), frames, io;
+                                        stop=() -> isfile(stopfile) && mtime(stopfile) > stop_mtime))
+    else
+        for (i, f) in enumerate(frames)
+            t0 = time()
+            f.cfg.parallel.prefetch && f.cfg.input.format != "none" && prefetch_next!(state, frames, i)
+            p = render_frame!(state, f)
+            push!(written, p)
+            isnothing(io) || println(io, "  frame $(f.number) -> $p ($(round(time() - t0; digits=2)) s)")
+            if isfile(stopfile) && mtime(stopfile) > stop_mtime
+                isnothing(io) || println(io, "stop file found, stopping")
+                break
+            end
         end
     end
     @timeit state.timer "write (waiting)" wait_writes!(state)

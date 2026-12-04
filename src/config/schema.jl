@@ -336,10 +336,25 @@ end
 (workers started externally, e.g. by `mpiexec`, connect back) or `"ssh"` (machine file
 `\$PBS_NODEFILE`). `mode`: `"frame"` (each worker renders whole frames), `"data"` (particles split
 over workers, images summed; additive mode only), `"hybrid"` (groups of `group_size` workers) or
-`"auto"` (frame mode if a frame's particles fit into `device_memory_fraction` of one device).
+`"auto"`: frame mode if a frame's particles fit into the memory budget of one worker, else
+hybrid mode with the smallest groups that hold them, else data mode over all workers.
 `threads` is the number of Julia threads per worker, `workers_per_node` the processes per host
 (`ssh`, `elastic`), `launcher` replaces the default `mpiexec -n <workers> --ppn <workers_per_node>
 --cpu-bind depth -d <threads>` command of the elastic manager (the Julia command is appended).
+
+Memory budgets per process: `device_memory_fraction` of the device memory (`device_memory` GiB,
+0: the device's total memory; not used by the CPU backend) and `host_memory_fraction` of the host
+memory (`memory` GiB, 0: the memory available when rendering starts, shared equally by the
+splotch processes on the host). Particle counts are taken from the snapshot headers (before
+filters) of the first frame. `chunking`: `"auto"` reads and renders a process's share of the
+particles in chunks when it does not fit into these budgets, `"always"` always does, `"never"`
+never does. Chunked rendering (additive mode, Gadget input without time interpolation) sums the
+chunks' images of a batch of frames in host memory and writes the frames after the last chunk;
+frames with identical particle data (same input and species settings) share a batch. Every batch
+reads the share again, unless it was read as a single chunk, which then stays loaded. Without
+`min` and `max` for every colour and intensity field, one more pass over the data finds the
+ranges first. `chunk_particles` (particles per chunk after filters) and `batch_frames` (frames
+per batch) override the sizes derived from the budgets (0: derived).
 """
 @option struct ParallelSpec
     manager::String = "none"
@@ -353,6 +368,12 @@ over workers, images summed; additive mode only), `"hybrid"` (groups of `group_s
     workers_per_node::Int = 12
     launcher::String = ""
     connect_timeout::Float64 = 600.0
+    memory::Float64 = 0.0
+    host_memory_fraction::Float64 = 0.6
+    device_memory::Float64 = 0.0
+    chunking::String = "auto"
+    chunk_particles::Int = 0
+    batch_frames::Int = 0
 end
 
 """Diagnostics: `analyze_only` prints a starting configuration; `bbox` and `rth` print statistics."""
@@ -431,6 +452,14 @@ function validate(c::Config)
     c.output.yres >= 0 || push!(errs, "output.yres must be ≥ 0")
     c.parallel.manager in ("none", "local", "elastic", "ssh") || push!(errs, "parallel.manager = \"$(c.parallel.manager)\" is not one of none, local, elastic, ssh")
     c.parallel.mode in ("auto", "frame", "data", "hybrid") || push!(errs, "parallel.mode = \"$(c.parallel.mode)\" is not one of auto, frame, data, hybrid")
+    p = c.parallel
+    p.chunking in ("auto", "always", "never") || push!(errs, "parallel.chunking = \"$(p.chunking)\" is not one of auto, always, never")
+    p.memory >= 0 || push!(errs, "parallel.memory must be ≥ 0 (GiB; 0: detected)")
+    p.device_memory >= 0 || push!(errs, "parallel.device_memory must be ≥ 0 (GiB; 0: the device's memory)")
+    0 < p.host_memory_fraction <= 1 || push!(errs, "parallel.host_memory_fraction must be in (0, 1]")
+    0 < p.device_memory_fraction <= 1 || push!(errs, "parallel.device_memory_fraction must be in (0, 1]")
+    p.chunk_particles >= 0 || push!(errs, "parallel.chunk_particles must be ≥ 0 (0: from the memory budget)")
+    p.batch_frames >= 0 || push!(errs, "parallel.batch_frames must be ≥ 0 (0: from the memory budget)")
     c.input.format != "none" && !c.diagnostics.analyze_only && isempty(c.species) && push!(errs, "at least one [[species]] is required")
     for (t, s) in enumerate(c.species)
         for fld in (:size, :color, :intensity, :absorption)

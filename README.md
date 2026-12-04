@@ -174,7 +174,26 @@ mode = "frame"             # "frame", "data", "hybrid" or "auto"
 In frame mode every worker renders whole frames (no communication; scaling is limited only by the
 number of frames). Data mode splits the particles over the workers and sums the images (additive
 mode only); use it when one snapshot does not fit on one device. Hybrid mode uses groups of
-`group_size` workers. With `manager = "elastic"` the master process starts the workers with
+`group_size` workers. `mode = "auto"` compares the particles of a frame (snapshot headers) with
+the memory budget of the workers (`device_memory_fraction` of the device, `host_memory_fraction`
+of the host memory shared by the workers on a node; `device_memory` and `memory` set them in
+GiB) and takes frame mode if one worker holds them, else hybrid mode with the smallest groups that
+hold them, else data mode.
+
+**Snapshots larger than the memory** (`parallel.chunking`, default `"auto"`; also without
+workers): when a process's share of the particles does not fit into its budget, it reads the
+share in chunks; each chunk is rendered into a batch of frames and added to their float images in
+host memory, and after the last chunk the images of the batch are summed over the group (frame k
+on member k mod n, which also writes it). Frames with the same particle data form a batch; the
+batch size follows from the host memory left for images, and each batch reads the share again
+unless it fits into one chunk, which then stays loaded. `chunking = "always"` uses batches even
+when the share fits: summing and writing are then spread over all workers instead of the
+group's first one. Additive mode, Gadget input, no time interpolation. Give `min` and `max` of
+every colour and intensity field, otherwise a first pass over the data finds the ranges.
+Chunked frames equal the resident ones to Float32 summation order (largest difference 3·10⁻⁶ of
+the image maximum on 9·10⁶ cells, identical 8-bit images). A small budget is exceeded by about
+0.2 GiB of buffers and garbage (measured peaks 0.58 / 0.47 / 0.38 GiB for budgets of
+0.6 / 0.3 / 0.15 GiB). With `manager = "elastic"` the master process starts the workers with
 `mpiexec` (or `parallel.launcher`) and they connect back over the high-speed network; see
 `examples/aurora_movie.pbs`.
 
