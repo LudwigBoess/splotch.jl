@@ -178,7 +178,8 @@ function frame_geometry(cfg::Config; boxsize::Real)
     pos, look, sky, center = camera_vectors(cfg.camera)
     return frame_geometry(pos, look, sky, center; xres=cfg.output.xres, yres=yres(cfg.output), fov=cfg.camera.fov,
                           perspective=cfg.camera.projection != "orthographic", zmin=cfg.camera.zmin,
-                          zmax=cfg.camera.zmax, minrad=cfg.render.minrad_pix, periodic=cfg.input.periodic,
+                          zmax=cfg.camera.zmax, minrad=cfg.render.minrad_pix, rcorr_power=cfg.render.minrad_flux ? 2 : 1,
+                          periodic=cfg.input.periodic,
                           boxsize=boxsize, tile=tile_size(cfg.render, cfg.output.xres, yres(cfg.output)))
 end
 
@@ -192,6 +193,7 @@ render_float!(state::RenderState, cfg::Config) = render_loaded!(state, cfg, ensu
 
 """Render the `n` particles loaded in `state` (render input on the device) with the view of `cfg`."""
 function render_loaded!(state::RenderState, cfg::Config, n::Int)
+    ensure_julia_segv_handler!("render")
     if n == 0                                    # no particles (e.g. format = "none"): empty image
         s = state.scratch
         ensure_image!(s, cfg.output.xres, yres(cfg.output), isnothing(s.bar) ? 0 : size(s.bar, 2))

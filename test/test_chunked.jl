@@ -53,6 +53,11 @@ end
         @test p.chunk == 10^5 && p.batch == 3
         p = splotch.plan_chunks(m, 10^5, 100, Inf, hb - 3.0e6; force=true)          # no room for an image: two chunks
         @test p.chunk < 10^5 && p.batch >= 1
+        # a whole share is one chunk for any per-particle size (no rounding of share·phost/phost below the share)
+        for n in (1_035_266_438, 1_115_000_001, 999_999_937), ph in (172.8, 97.0, 148.8)
+            mm = splotch.MemoryModel(100.0, ph, 1.0e9, 1.0e8, 8.0e8, true)
+            @test splotch.plan_chunks(mm, n, 2700, Inf, 1.1e9 + n * ph + 3.0e9; force=true).chunk == n
+        end
         # GPU: the chunk is limited by the device budget, the host holds the images and a device-image copy
         g = splotch.MemoryModel(100.0, 50.0, 1.0e6, 1.0e5, 1.0e6, false)
         p = splotch.plan_chunks(g, 10^6, 5, 1.0e6 + 1.0e6, 1.0e9)

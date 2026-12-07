@@ -59,6 +59,23 @@ end
         end
     end
 
+    @testset "render.minrad_flux keeps the flux of enlarged splats" begin
+        flux(minrad, keep) = begin
+            cfg, _ = single_config(SNAPS.s1; minrad, extra="minrad_flux = $keep")
+            img, st = float_image(cfg)
+            sum(img[:, :, 1]), Array(st.scratch.rad)[1]
+        end
+        rp = 2 * 5.0 * 100 / (tan(deg2rad(15)) * 1000)                # projected splat radius: 3.73 pixels
+        (fa, ra), (fb, rb) = flux(6.0, true), flux(12.0, true)
+        @test ra ≈ sqrt(rp^2 + 36) rtol = 1e-5
+        @test fa ≈ fb rtol = 0.01                                       # flux independent of the minimum radius
+        (ca, _), (cb, _) = flux(6.0, false), flux(12.0, false)
+        @test cb / ca ≈ rb / ra rtol = 0.01                             # C++: flux grows with the enlarged radius
+        @test ca / fa ≈ ra / rp rtol = 0.01
+        f0, _ = flux(0.0, true)                                         # no enlargement: both modes alike
+        @test f0 ≈ first(flux(0.0, false)) rtol = 1e-6
+    end
+
     @testset "orientation (C++: +sky maps to larger y)" begin
         cfg, _ = single_config(S1OFF)
         img, _ = float_image(cfg)

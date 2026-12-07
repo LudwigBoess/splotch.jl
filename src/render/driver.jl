@@ -59,6 +59,7 @@ function keep_julia_segv_handler(f)
     SIGSEGV = Cint(11)
     old = zeros(UInt8, 512); cur = zeros(UInt8, 512)
     ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}), SIGSEGV, C_NULL, old)
+    isempty(JULIA_SEGV_ACTION[]) && (JULIA_SEGV_ACTION[] = copy(old))     # Julia's action, before the first GPU driver
     r = f()
     ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}), SIGSEGV, C_NULL, cur)
     if cur != old
@@ -68,6 +69,25 @@ function keep_julia_segv_handler(f)
     return r
 end
 const SEGV_RESTORED = Ref(false)
+const JULIA_SEGV_ACTION = Ref(UInt8[])
+
+"""
+    ensure_julia_segv_handler!(where)
+
+Put Julia's SIGSEGV handler (saved by `keep_julia_segv_handler`) back in front if the GPU runtime
+has installed its own again since (e.g. for a newly used device), and warn once per `where`. A
+no-op in processes that never loaded a GPU driver through splotch.
+"""
+function ensure_julia_segv_handler!(where::AbstractString)
+    saved = JULIA_SEGV_ACTION[]
+    (isempty(saved) || !Sys.islinux()) && return false
+    cur = zeros(UInt8, 512)
+    ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}), Cint(11), C_NULL, cur)
+    cur == saved && return false
+    ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}), Cint(11), saved, C_NULL)
+    warn_once("the GPU runtime had replaced Julia's SIGSEGV handler again (noticed at: $where, worker $(Distributed.myid())); restored")
+    return true
+end
 
 """Device copy of `ParticleData` (view-independent), kept resident across frames."""
 struct DeviceParticles{V<:AbstractVector{Float32}}

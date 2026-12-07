@@ -157,7 +157,8 @@ function plan_chunks(m::MemoryModel, share::Integer, nframes::Integer, dev::Real
         else
             pall + acc <= hfree ? pall : min(pall, max(hfree - acc, hfree / 2))
         end
-        chunk = floor(Int, part / m.phost)
+        # the whole (device-limited) share as one chunk: its count itself, not part/phost rounded down
+        chunk = part == pall ? round(Int, want) : floor(Int, part / m.phost)
         chunk >= 1 || throw(ArgumentError("the host memory budget ($budget_msg per process) does not hold the frame " *
                                           @sprintf("buffers (%.3g GiB); raise parallel.memory or parallel.host_memory_fraction", (host - hfree) / GiB)))
     end

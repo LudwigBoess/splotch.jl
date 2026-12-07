@@ -390,6 +390,7 @@ end
 Copy raw slices (`species index => SpeciesRaw`, in read order) into the device buffers.
 """
 function upload_raw!(state, cfg::Config, slices::AbstractVector, meta::SnapshotMeta)
+    ensure_julia_segv_handler!("upload")
     n = sum(p -> length(last(p)), slices; init=0)
     nc, na = field_columns(cfg)
     ncols = 1 + nc + na

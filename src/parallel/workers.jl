@@ -43,7 +43,12 @@ function _worker_init!(backend, local_index, user_functions, stop_mtime)
     if backend != "cpu"
         nd = device_count(Val(Symbol(backend)))
         lr = something(launcher_local_rank(), local_index)
-        select_device!(Val(Symbol(backend)), mod(lr, nd))
+        # the driver may install its SIGSEGV handler again for the selected device: warm it up and restore
+        keep_julia_segv_handler() do
+            select_device!(Val(Symbol(backend)), mod(lr, nd))
+            warm_up_backend(Val(Symbol(backend)))
+        end
+        ensure_julia_segv_handler!("device selection")
     end
     load_user_functions(user_functions)
     b = get_backend(backend)

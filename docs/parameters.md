@@ -142,7 +142,7 @@ Camera position, target and up vector (`sky`), horizontal field of view in degre
 
 ## `render`
 
-`backend`: `"cpu"`, `"cuda"`, `"rocm"`, `"oneapi"` or `"metal"`. `a_eq_e = true` renders emission = absorption additively (order-free, splittable over workers); `false` composites the particles in `sort` order (`"none"`, `"z"`, `"value"`, `"value_reverse"`, `"size"`) with grey absorption `gray_absorption` or independent absorption per species. `minrad_pix` is the minimum splat radius in pixels. `tile_size` (pixels per tile side; 0: 32 on GPUs, 16–64 on the CPU depending on image size and threads), `batch_size` and `max_pairs` tune the renderer; `cpu_renderer` selects the CPU renderer: `"threads"` (default, a threaded loop over each splat's pixels) or `"kernels"` (the KernelAbstractions renderer used on GPUs); `cull_threshold` drops particles whose peak contribution is below it (0 = off). `absorption_taylor_limit > 0` reproduces C++ `INDEPENDENT_A`: particles whose smallest absorption channel is below it are rendered as pure emission (C++ uses √(40/2²⁰) ≈ 0.0062); 0 (default) keeps the continuous update.
+`backend`: `"cpu"`, `"cuda"`, `"rocm"`, `"oneapi"` or `"metal"`. `a_eq_e = true` renders emission = absorption additively (order-free, splittable over workers); `false` composites the particles in `sort` order (`"none"`, `"z"`, `"value"`, `"value_reverse"`, `"size"`) with grey absorption `gray_absorption` or independent absorption per species. `minrad_pix` is the minimum splat radius in pixels. `tile_size` (pixels per tile side; 0: 32 on GPUs, 16–64 on the CPU depending on image size and threads), `batch_size` and `max_pairs` tune the renderer; `cpu_renderer` selects the CPU renderer: `"threads"` (default, a threaded loop over each splat's pixels) or `"kernels"` (the KernelAbstractions renderer used on GPUs); `cull_threshold` drops particles whose peak contribution is below it (0 = off). `absorption_taylor_limit > 0` reproduces C++ `INDEPENDENT_A`: particles whose smallest absorption channel is below it are rendered as pure emission (C++ uses √(40/2²⁰) ≈ 0.0062); 0 (default) keeps the continuous update. Splats smaller than `minrad_pix` are enlarged to it; with `minrad_flux = true` their emission is scaled by (r/r*min)² so that they keep their total flux (as on dome and panorama frames, whose brightness then matches perspective frames of the same view), otherwise by r/r*min as in C++ Splotch, which brightens distant sub-pixel splats.
 
 | key | type | default |
 |---|---|---|
@@ -152,6 +152,7 @@ Camera position, target and up vector (`sky`), horizontal field of view in degre
 | `absorption_fallback` | Float64 | 0.001 |
 | `sort` | String | "z" |
 | `minrad_pix` | Float64 | 1.0 |
+| `minrad_flux` | Bool | false |
 | `tile_size` | Int64 | 0 |
 | `batch_size` | Int64 | 256 |
 | `max_pairs` | Int64 | 134217728 |

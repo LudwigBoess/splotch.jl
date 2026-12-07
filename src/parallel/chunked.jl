@@ -110,7 +110,6 @@ function foreach_chunk(f, cfg::Config, rank::Int, nparts::Int, plan::ChunkPlan)
         for sl in pieces
             t0 = time()
             s = read_slice(files, sl, cfg, base, snapnum)
-            GC.gc(false)                    # the read buffers of the piece are garbage now
             tread[] += time() - t0
             if m > 0 && m + length(s) > plan.chunk
                 put(cur)
@@ -131,6 +130,7 @@ function foreach_chunk(f, cfg::Config, rank::Int, nparts::Int, plan::ChunkPlan)
         try
             for c in ch
                 nchunks += 1
+                ensure_julia_segv_handler!("chunk")
                 f(c, meta)
             end
         catch
@@ -139,7 +139,7 @@ function foreach_chunk(f, cfg::Config, rank::Int, nparts::Int, plan::ChunkPlan)
         end
         wait(task)                      # rethrows a failed read
     else
-        produce(c -> (nchunks += 1; f(c, meta)))
+        produce(c -> (nchunks += 1; ensure_julia_segv_handler!("chunk"); f(c, meta)))
     end
     return nchunks, meta, tread[]
 end
@@ -388,6 +388,7 @@ once, and write the frames of a batch after it. `stop()` is checked after every 
 function render_chunked(c, frames::Vector{Frame}, io; nlocal::Vector{Int}=ones(Int, nranks(c)), stop=() -> false)
     out = String[]
     n = nranks(c)
+    done = false
     try
         for run in data_runs(frames)
             cfg = run[1].cfg
@@ -419,12 +420,22 @@ function render_chunked(c, frames::Vector{Frame}, io; nlocal::Vector{Int}=ones(I
                                          @sprintf("render %.1f s, sum and write %.1f s", t1 - t0, time() - t1))
                 if stop()
                     isnothing(io) || println(io, "stop file found, stopping")
+                    done = true
                     return out
                 end
             end
         end
+        done = true
     finally
-        group_call(c, chunk_release!)
+        if done
+            group_call(c, chunk_release!)
+        else
+            # after an error (e.g. a lost worker) the release must not replace the original exception
+            try
+                group_call(c, chunk_release!)
+            catch
+            end
+        end
     end
     return out
 end
